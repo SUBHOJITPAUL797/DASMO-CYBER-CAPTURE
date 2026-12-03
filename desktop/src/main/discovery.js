@@ -189,6 +189,16 @@ class NetworkDiscoveryEngine extends EventEmitter {
 
         const resolvedName = (statusData && statusData.device_name) || deviceName || (existing ? existing.name : 'DASMO Phone');
 
+        // Purge older stale entries that represent the exact same phone model on an outdated DHCP IP
+        if (resolvedName && !resolvedName.startsWith('DASMO Phone (')) {
+            for (const [otherId, otherDev] of this.discoveredDevices.entries()) {
+                if (otherId !== id && otherDev.name === resolvedName && (now - (otherDev.lastSeen || 0)) > 6000) {
+                    this.discoveredDevices.delete(otherId);
+                    this.emit('device_lost', otherId);
+                }
+            }
+        }
+
         const device = {
             id: id,
             ip: ip,

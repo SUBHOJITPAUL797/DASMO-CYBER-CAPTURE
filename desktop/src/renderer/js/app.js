@@ -1,4 +1,4 @@
-// DASMO CYBER CAPTURE // AirLink Studio Desktop Controller (v1.7.0)
+// DASMO CYBER CAPTURE // AirLink Studio Desktop Controller (v1.7.1)
 let activeDevice = null;
 let isVideoPaused = false;
 let isMicMuted = false;
@@ -102,7 +102,7 @@ function initWebcamBgControls() {
 }
 
 // ==============================================================================
-// STUDIO AI PHOTO CAPTURE & MATTING CONTROLLER (v1.7.0)
+// STUDIO AI PHOTO CAPTURE & MATTING CONTROLLER (v1.7.1)
 // ==============================================================================
 
 function renderStudioCanvas() {
@@ -657,9 +657,15 @@ function getSavedManualDevices() {
 
 function saveManualDevice(dev) {
     try {
-        const list = getSavedManualDevices().filter(d => d.ip !== dev.ip);
+        const normName = (dev.name || '').trim().toLowerCase();
+        const isGeneric = !normName || normName.startsWith('dasmo phone (');
+        const list = getSavedManualDevices().filter(d => {
+            if (d.ip === dev.ip) return false;
+            if (!isGeneric && (d.name || '').trim().toLowerCase() === normName) return false;
+            return true;
+        });
         list.unshift(dev);
-        localStorage.setItem('dasmo_manual_devices', JSON.stringify(list.slice(0, 5)));
+        localStorage.setItem('dasmo_manual_devices', JSON.stringify(list.slice(0, 4)));
     } catch (_) {}
 }
 
@@ -678,9 +684,23 @@ async function renderDiscoveredDevices() {
     const mdnsDevices = window.dasmoAPI ? await window.dasmoAPI.getDiscoveredDevices() : [];
     const manualDevices = getSavedManualDevices();
 
+    const onlineNames = new Set(
+        mdnsDevices
+            .map(d => (d.name || '').trim().toLowerCase())
+            .filter(n => n && !n.startsWith('dasmo phone ('))
+    );
+
+    const seenSavedNames = new Set();
     const allDevices = [...mdnsDevices];
     manualDevices.forEach(m => {
-        if (!allDevices.some(d => d.ip === m.ip)) {
+        const nameKey = (m.name || '').trim().toLowerCase();
+        const isGeneric = !nameKey || nameKey.startsWith('dasmo phone (');
+        const alreadyOnlineByIp = allDevices.some(d => d.ip === m.ip);
+        const alreadyOnlineByName = !isGeneric && onlineNames.has(nameKey);
+        const duplicateSavedName = !isGeneric && seenSavedNames.has(nameKey);
+
+        if (!alreadyOnlineByIp && !alreadyOnlineByName && !duplicateSavedName) {
+            if (!isGeneric) seenSavedNames.add(nameKey);
             allDevices.push(m);
         }
     });
@@ -699,14 +719,24 @@ async function renderDiscoveredDevices() {
         card.innerHTML = `
             <div class="device-card-header">
                 <span class="device-name">${dev.name}</span>
-                <span class="device-badge ${isCurrent ? 'badge-connected' : 'badge-available'}">${isCurrent ? 'Connected' : (isManual ? 'Saved' : 'Online')}</span>
+                <div style="display:flex;align-items:center;gap:4px;">
+                    <span class="device-badge ${isCurrent ? 'badge-connected' : 'badge-available'}">${isCurrent ? 'Connected' : (isManual ? 'Saved' : 'Online')}</span>
+                    ${isManual && !isCurrent ? `<button class="btn-remove-saved" title="Remove saved device" style="background:transparent;border:none;color:var(--text-muted);cursor:pointer;font-size:13px;line-height:1;padding:0 2px;">×</button>` : ''}
+                </div>
             </div>
             <div class="device-meta">
                 <span>${dev.ip}:${dev.port}</span>
                 <span>${isCurrent ? '● Active' : 'Tap to Link'}</span>
             </div>
         `;
-        card.addEventListener('click', () => connectToDevice(dev));
+        card.addEventListener('click', (e) => {
+            if (e.target && e.target.classList?.contains('btn-remove-saved')) {
+                e.stopPropagation();
+                removeManualDevice(dev.ip);
+                return;
+            }
+            connectToDevice(dev);
+        });
         listEl.appendChild(card);
     });
 }
@@ -845,13 +875,12 @@ function initHardwareControls() {
         if (lbl) setTextIfChanged(lbl, 'Launching Setup (Check UAC Prompt)...');
         try {
             await window.dasmoAPI?.installAudioDriver();
-            if (lbl) setTextIfChanged(lbl, '✓ Setup Launched');
+            if (lbl) setTextIfChanged(lbl, '✓ Setup Launched — Checking Windows...');
         } catch (_) {
             if (lbl) setTextIfChanged(lbl, 'Error Launching Setup');
         }
-        setTimeout(() => {
-            if (lbl) setTextIfChanged(lbl, 'Setup Phone Mic for Win+H (Default PC Mic)');
-        }, 4000);
+        setTimeout(checkDriverEnv, 5000);
+        setTimeout(checkDriverEnv, 12000);
     });
 
     // Single clean listener per driver button in Drivers tab (prevents duplicate UAC prompts)
@@ -891,6 +920,8 @@ function initHardwareControls() {
             if (envText) setTextIfChanged(envText, `Error: ${e.message}`);
         }
         setTimeout(() => { if (btn) setTextIfChanged(btn, 'Register Camera Driver'); }, 3000);
+        setTimeout(checkDriverEnv, 5000);
+        setTimeout(checkDriverEnv, 12000);
     });
 
     document.getElementById('btnConfigureDeviceNames')?.addEventListener('click', async () => {
@@ -903,6 +934,8 @@ function initHardwareControls() {
             if (audioStatus) setTextIfChanged(audioStatus, `Error: ${e.message}`);
         }
         setTimeout(() => { if (btn) setTextIfChanged(btn, 'Brand All Devices'); }, 3000);
+        setTimeout(checkDriverEnv, 5000);
+        setTimeout(checkDriverEnv, 12000);
     });
 
     document.getElementById('btnInstallAudioDriver')?.addEventListener('click', async () => {
@@ -915,6 +948,8 @@ function initHardwareControls() {
             if (audioStatus) setTextIfChanged(audioStatus, `Error: ${e.message}`);
         }
         setTimeout(() => { if (btn) setTextIfChanged(btn, '1-Click Setup Mic'); }, 3000);
+        setTimeout(checkDriverEnv, 5000);
+        setTimeout(checkDriverEnv, 12000);
     });
 
     document.getElementById('btnUninstallAudioDriver')?.addEventListener('click', async () => {
@@ -922,6 +957,7 @@ function initHardwareControls() {
         try {
             await window.dasmoAPI?.uninstallAudioDriver();
             if (audioStatus) setTextIfChanged(audioStatus, 'Uninstaller launched.');
+            setTimeout(checkDriverEnv, 5000);
         } catch (e) {
             if (audioStatus) setTextIfChanged(audioStatus, `Error: ${e.message}`);
         }
@@ -1128,18 +1164,48 @@ function startStatusPolling() {
 
 async function checkDriverEnv() {
     const envText = document.getElementById('envStatusText');
-    if (!window.dasmoAPI || !envText) return;
+    const audioStatus = document.getElementById('audioDriverStatusText');
+    const quickMicBtn = document.getElementById('btnQuickSetupMic');
+    const quickMicLbl = document.getElementById('lblQuickSetupMic');
+    if (!window.dasmoAPI) return;
 
     const env = await window.dasmoAPI.checkDriverEnvironment();
-    if (env.hasPython && env.hasPackages) {
-        setTextIfChanged(envText, '✓ Python & Virtual Hardware Engines Ready');
-        envText.style.color = 'var(--uber-green)';
-    } else if (env.hasPython) {
-        setTextIfChanged(envText, 'Python found — click Install Packages to finish setup');
-        envText.style.color = 'var(--amber)';
-    } else {
-        setTextIfChanged(envText, 'Python not found in PATH — install Python 3.10+ from python.org');
-        envText.style.color = 'var(--red)';
+    if (envText) {
+        if (env.hasPython && env.hasPackages && env.hasCamDriver && env.hasMicDriver) {
+            setTextIfChanged(envText, '✓ Python, Virtual Camera & Virtual Microphone Ready');
+            envText.style.color = 'var(--uber-green)';
+        } else if (env.hasPython && env.hasPackages) {
+            setTextIfChanged(envText, env.message || 'Windows Virtual Driver Setup Needed');
+            envText.style.color = 'var(--swiggy-orange)';
+        } else if (env.hasPython) {
+            setTextIfChanged(envText, 'Python found — click Install Packages to finish setup');
+            envText.style.color = 'var(--swiggy-orange)';
+        } else {
+            setTextIfChanged(envText, 'Python not found in PATH — install Python 3.10+ from python.org');
+            envText.style.color = 'var(--red)';
+        }
+    }
+
+    if (audioStatus) {
+        if (env.hasMicDriver) {
+            setTextIfChanged(audioStatus, `● Virtual Mic Active: "${env.micDeviceName || 'DASMO Virtual Microphone'}" (Win+H Ready)`);
+            audioStatus.style.color = 'var(--uber-green)';
+        } else {
+            setTextIfChanged(audioStatus, '⚠ Not Installed Yet — Click "1-Click Setup Mic" so Win+H & apps see your Phone Mic');
+            audioStatus.style.color = 'var(--swiggy-orange)';
+        }
+    }
+
+    if (quickMicBtn && quickMicLbl) {
+        if (env.hasMicDriver) {
+            setTextIfChanged(quickMicLbl, '✓ Phone Mic Active in Windows (Re-configure)');
+            quickMicBtn.style.borderColor = 'rgba(6, 193, 103, 0.35)';
+            quickMicBtn.style.color = 'var(--uber-green)';
+        } else {
+            setTextIfChanged(quickMicLbl, '⚠ Install Phone Mic Driver for Win+H (1-Click Setup)');
+            quickMicBtn.style.borderColor = 'rgba(252, 128, 25, 0.6)';
+            quickMicBtn.style.color = 'var(--swiggy-orange)';
+        }
     }
 }
 
@@ -1207,7 +1273,7 @@ async function checkDesktopUpdates(isManual = false) {
 
     try {
         const updateInfo = await window.dasmoAPI.checkForUpdates();
-        const currentVer = (updateInfo && updateInfo.currentVersion) || (await window.dasmoAPI.getAppVersion?.()) || '1.7.0';
+        const currentVer = (updateInfo && updateInfo.currentVersion) || (await window.dasmoAPI.getAppVersion?.()) || '1.7.1';
         const modalCur = document.getElementById('modalCurrentVer');
         if (modalCur) setTextIfChanged(modalCur, `Current: v${currentVer}`);
 

@@ -419,45 +419,105 @@ class PhoneMicToPcReceiver:
                 print(f"[*] Phone mic reconnection notice: {e} - auto-reconnecting in 0.5s...", flush=True)
             time.sleep(0.5)
 
-    def _find_virtual_cable_index(self):
-        """Finds the virtual microphone hardware injection device, strictly excluding physical speakers."""
+    def _candidate_virtual_cable_indices(self):
+        """Returns ordered list of candidate output device indices for VB-Cable / DASMO Cyber Audio Link."""
         virtual_keywords = ['cable input', 'dasmo cyber audio link', 'vb-audio', 'cable', 'dasmo', '{769552b1']
-        physical_keywords = ['realtek', 'headphone', 'earphone']
+        physical_keywords = ['realtek', 'headphone', 'earphone', 'intel(r) display', 'nvidia']
+        candidates = []
 
         if HAS_PYAUDIO_WPATCH and GLOBAL_PA:
             p = GLOBAL_PA
-            # First pass: WASAPI virtual audio target
+            ranked = []
             for i in range(p.get_device_count()):
                 try:
                     d = p.get_device_info_by_index(i)
-                    if d['maxOutputChannels'] > 0:
+                    if d.get('maxOutputChannels', 0) > 0:
                         name_l = d['name'].lower()
-                        host_api = p.get_host_api_info_by_index(d['hostApi'])['name'].lower()
-                        if 'wasapi' in host_api and any(k in name_l for k in virtual_keywords):
-                            # Ensure it's not a physical speaker/headphone
-                            if not any(ph in name_l for ph in physical_keywords):
-                                return d['index']
+                        if any(k in name_l for k in virtual_keywords) and not any(ph in name_l for ph in physical_keywords):
+                            host_api = p.get_host_api_info_by_index(d['hostApi'])['name'].lower()
+                            prio = 0 if 'wasapi' in host_api else (1 if 'directsound' in host_api else (2 if 'wdm' in host_api else 3))
+                            ranked.append((prio, d['index']))
                 except Exception:
                     pass
-            # Second pass: Any host API (MME, DirectSound, WDM-KS) matching virtual audio device
-            for i in range(p.get_device_count()):
-                try:
-                    d = p.get_device_info_by_index(i)
-                    if d['maxOutputChannels'] > 0:
-                        name_l = d['name'].lower()
-                        if any(k in name_l for k in virtual_keywords):
-                            if not any(ph in name_l for ph in physical_keywords):
-                                return d['index']
-                except Exception:
-                    pass
+            ranked.sort(key=lambda x: x[0])
+            candidates = [idx for _, idx in ranked]
         elif HAS_SOUNDDEVICE:
             for i, dev in enumerate(sd.query_devices()):
                 if dev['max_output_channels'] > 0:
                     name_l = dev['name'].lower()
-                    if any(k in name_l for k in virtual_keywords):
-                        if not any(ph in name_l for ph in physical_keywords):
-                            return i
-        return None
+                    if any(k in name_l for k in virtual_keywords) and not any(ph in name_l for ph in physical_keywords):
+                        candidates.append(i)
+        return candidates
+
+    def _find_virtual_cable_index(self):
+        candidates = self._candidate_virtual_cable_indices()
+        return candidates[0] if candidates else None
+
+    def _open_virtual_mic_stream(self):
+        """Opens the virtual microphone bridge matching Windows MixFormat (handles 2ch Stereo & 44.1/48kHz!)."""
+        if not (HAS_PYAUDIO_WPATCH and GLOBAL_PA):
+            return None, 1, SAMPLE_RATE
+
+        p = GLOBAL_PA
+        for dev_idx in self._candidate_virtual_cable_indices():
+            try:
+                d = p.get_device_info_by_index(dev_idx)
+                max_ch = max(1, int(d.get('maxOutputChannels', 2)))
+                def_rate = int(round(d.get('defaultSampleRate', SAMPLE_RATE))) or SAMPLE_RATE
+                pref_ch = 2 if max_ch >= 2 else 1
+
+                attempts = [
+                    (pref_ch, def_rate),
+                    (pref_ch, SAMPLE_RATE),
+                    (1, SAMPLE_RATE),
+                    (1, def_rate),
+                    (max_ch, def_rate),
+                ]
+                tried = set()
+                for ch, rate in attempts:
+                    if ch < 1 or ch > max_ch or (ch, rate) in tried:
+                        continue
+                    tried.add((ch, rate))
+                    try:
+                        frames = max(256, int(round(BLOCK_SIZE * rate / SAMPLE_RATE)))
+                        stream = p.open(
+                            format=pyaudio.paInt16,
+                            channels=ch,
+                            rate=rate,
+                            output=True,
+                            frames_per_buffer=frames,
+                            output_device_index=dev_idx
+                        )
+                        host_api = p.get_host_api_info_by_index(d['hostApi'])['name']
+                        print(f"[+] Connected Phone Mic -> '{d['name']}' [{host_api}] ({rate}Hz, {ch}ch)", flush=True)
+                        return stream, ch, rate
+                    except Exception:
+                        continue
+            except Exception:
+                continue
+        return None, 1, SAMPLE_RATE
+
+    def _convert_mic_pcm(self, chunk_bytes, target_channels, target_rate):
+        """Converts incoming 48kHz Mono Int16 PCM to the target virtual device's channels & rate."""
+        if target_channels == 1 and target_rate == SAMPLE_RATE:
+            return chunk_bytes
+
+        mono = np.frombuffer(chunk_bytes, dtype=np.int16)
+        if len(mono) == 0:
+            return chunk_bytes
+
+        if target_rate != SAMPLE_RATE:
+            out_count = max(1, int(round(len(mono) * target_rate / SAMPLE_RATE)))
+            t_in = np.arange(len(mono))
+            t_out = np.linspace(0, len(mono), out_count, endpoint=False)
+            mono = np.interp(t_out, t_in, mono).astype(np.int16)
+
+        if target_channels == 1:
+            return mono.tobytes()
+        elif target_channels == 2:
+            return np.column_stack((mono, mono)).tobytes()
+        else:
+            return np.tile(mono[:, None], (1, target_channels)).tobytes()
 
     def _stream_mic(self):
         cable_dev_index = self._find_virtual_cable_index()
@@ -468,9 +528,8 @@ class PhoneMicToPcReceiver:
             elif HAS_SOUNDDEVICE:
                 print(f"[+] Found DASMO Virtual Audio Target Index: {cable_dev_index}", flush=True)
         else:
-            print("[!] DASMO Virtual Microphone is not detected in Windows.", flush=True)
-            print("[!] Phone mic will NOT play to PC physical speakers to prevent voice echo feedback.", flush=True)
-            print("[*] Please run 'setup_dasmo_virtual_mic.bat' (or click 'Setup Mic' in app) to register device.", flush=True)
+            print("[!] DASMO Virtual Microphone is not installed in Windows yet.", flush=True)
+            print("[*] Open Desktop App -> Drivers -> Click '1-Click Setup Mic' so Win+H & apps see your phone mic.", flush=True)
 
         # 1. Try WebSocket microphone stream first (dedicated /ws/mic channel)
         sock = None
@@ -484,7 +543,7 @@ class PhoneMicToPcReceiver:
             print(f"[SUCCESS] Phone Microphone stream active via WebSocket ({WS_MIC_URL})", flush=True)
             self._play_ws_mic(sock, cable_dev_index)
             return
-        except Exception as ws_err:
+        except Exception:
             if sock:
                 try: sock.close()
                 except Exception: pass
@@ -502,24 +561,7 @@ class PhoneMicToPcReceiver:
 
     def _play_ws_mic(self, sock, dev_index):
         p = GLOBAL_PA if HAS_PYAUDIO_WPATCH else None
-        stream = None
-        current_dev = dev_index
-
-        if current_dev is not None and p:
-            try:
-                stream_kwargs = {
-                    'format': pyaudio.paInt16,
-                    'channels': 1,
-                    'rate': SAMPLE_RATE,
-                    'output': True,
-                    'frames_per_buffer': BLOCK_SIZE,
-                    'output_device_index': current_dev
-                }
-                stream = p.open(**stream_kwargs)
-                print(f"[+] Outputting Phone Mic strictly into Virtual Mic Device (Index {current_dev})", flush=True)
-            except Exception as e:
-                print(f"[!] Error opening virtual mic device: {e}", flush=True)
-                stream = None
+        stream, target_ch, target_rate = self._open_virtual_mic_stream()
 
         last_mic_log = 0.0
         last_dev_scan = time.time()
@@ -533,38 +575,34 @@ class PhoneMicToPcReceiver:
 
                     now = time.time()
 
-                    # Periodic auto-detection of virtual device if not available at startup
-                    if stream is None and p and (now - last_dev_scan > 2.5):
+                    # Periodic auto-detection of virtual device if installed after startup
+                    if stream is None and p and (now - last_dev_scan > 3.0):
                         last_dev_scan = now
-                        new_dev = self._find_virtual_cable_index()
-                        if new_dev is not None:
-                            try:
-                                stream = p.open(
-                                    format=pyaudio.paInt16,
-                                    channels=1,
-                                    rate=SAMPLE_RATE,
-                                    output=True,
-                                    frames_per_buffer=BLOCK_SIZE,
-                                    output_device_index=new_dev
-                                )
-                                current_dev = new_dev
-                                print(f"[SUCCESS] DASMO Virtual Audio Device registered! Connected to Index {new_dev}", flush=True)
-                            except Exception as ex:
-                                stream = None
+                        stream, target_ch, target_rate = self._open_virtual_mic_stream()
 
                     # Log peak activity
-                    if now - last_mic_log > 2.0:
+                    if now - last_mic_log > 2.5:
                         arr = np.frombuffer(chunk, dtype=np.int16)
                         peak = int(np.max(np.abs(arr))) if len(arr) > 0 else 0
                         if peak > 150:
                             last_mic_log = now
                             if stream is not None:
-                                print(f"[DASMO MIC ACTIVE] Peak: {peak} / 32767 -> Relayed to 'DASMO Virtual Microphone' (Win+H Ready)", flush=True)
+                                print(f"[DASMO MIC ACTIVE] Peak: {peak} / 32767 -> Relayed to 'DASMO Virtual Microphone' ({target_rate}Hz, {target_ch}ch)", flush=True)
                             else:
-                                print(f"[PHONE MIC ACTIVE] Peak: {peak} / 32767 (Muted to PC speakers to prevent echo loop)", flush=True)
+                                print(f"[PHONE MIC ACTIVE] Peak: {peak} / 32767 (Waiting for DASMO Virtual Microphone driver setup)", flush=True)
 
                     if stream is not None:
-                        stream.write(chunk, exception_on_underflow=False)
+                        try:
+                            out_bytes = self._convert_mic_pcm(chunk, target_ch, target_rate)
+                            stream.write(out_bytes, exception_on_underflow=False)
+                        except Exception as write_err:
+                            print(f"[*] Virtual mic stream interrupted ({write_err}), reopening...", flush=True)
+                            try:
+                                stream.stop_stream()
+                                stream.close()
+                            except Exception:
+                                pass
+                            stream = None
                 except (ConnectionError, socket.error):
                     break
         finally:
@@ -576,9 +614,8 @@ class PhoneMicToPcReceiver:
                     pass
 
     def _play_with_pyaudiowpatch(self, resp, dev_index):
-        if dev_index is None:
-            dev_index = self._find_virtual_cable_index()
-        if dev_index is None:
+        stream, target_ch, target_rate = self._open_virtual_mic_stream()
+        if stream is None:
             print("[!] Virtual Microphone not detected. Mic muted to PC speakers to prevent echo loop.", flush=True)
             while self.running:
                 chunk = resp.read(2048)
@@ -586,22 +623,13 @@ class PhoneMicToPcReceiver:
                     break
             return
 
-        p = GLOBAL_PA
-        stream_kwargs = {
-            'format': pyaudio.paInt16,
-            'channels': 1,
-            'rate': SAMPLE_RATE,
-            'output': True,
-            'frames_per_buffer': BLOCK_SIZE,
-            'output_device_index': dev_index
-        }
-        stream = p.open(**stream_kwargs)
         try:
             while self.running:
-                chunk = resp.read(2048)
+                chunk = resp.read(1920)
                 if not chunk:
                     break
-                stream.write(chunk)
+                out_bytes = self._convert_mic_pcm(chunk, target_ch, target_rate)
+                stream.write(out_bytes, exception_on_underflow=False)
         finally:
             try:
                 stream.stop_stream()
@@ -619,20 +647,23 @@ class PhoneMicToPcReceiver:
                     break
             return
 
-        stream_kwargs = {
-            'samplerate': SAMPLE_RATE,
-            'channels': 1,
-            'dtype': 'int16',
-            'device': dev_index
-        }
-        out_stream = sd.RawOutputStream(**stream_kwargs)
+        d = sd.query_devices(dev_index)
+        target_ch = 2 if d.get('max_output_channels', 2) >= 2 else 1
+        target_rate = int(round(d.get('default_samplerate', SAMPLE_RATE))) or SAMPLE_RATE
+        out_stream = sd.RawOutputStream(
+            samplerate=target_rate,
+            channels=target_ch,
+            dtype='int16',
+            device=dev_index
+        )
         out_stream.start()
         try:
             while self.running:
-                chunk = resp.read(2048)
+                chunk = resp.read(1920)
                 if not chunk:
                     break
-                out_stream.write(chunk)
+                out_bytes = self._convert_mic_pcm(chunk, target_ch, target_rate)
+                out_stream.write(out_bytes)
         finally:
             try:
                 out_stream.stop()

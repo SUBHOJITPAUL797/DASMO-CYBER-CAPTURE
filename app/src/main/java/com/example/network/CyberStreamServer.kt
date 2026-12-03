@@ -420,7 +420,7 @@ class CyberStreamServer(
                         val activeChannelsTotal = activeMjpegChannels.size + activeWsChannels.size + activeAudioStreams.size + activeSpeakerClientIps.size
                         val json = (telemetryProvider?.invoke() ?: JSONObject()).apply {
                             put("app", "DASMO CYBER CAPTURE")
-                            put("version", "1.7.0")
+                            put("version", "1.7.1")
                             put("clients", connectedClientsCount.get())
                             put("active_channels", activeChannelsTotal)
                             put("bitrate_kbps", _bitrateKbpsFlow.value)
@@ -687,18 +687,25 @@ class CyberStreamServer(
     }
 
     private inner class WebSocketBinaryOutputStream(private val rawOut: OutputStream) : OutputStream() {
+        private val writeLock = Any()
         override fun write(b: Int) {
             write(byteArrayOf(b.toByte()), 0, 1)
         }
         override fun write(b: ByteArray, off: Int, len: Int) {
             val chunk = if (off == 0 && len == b.size) b else b.copyOfRange(off, off + len)
-            sendWsBinaryFrame(rawOut, chunk)
+            synchronized(writeLock) {
+                sendWsBinaryFrame(rawOut, chunk)
+            }
         }
         override fun flush() {
-            try { rawOut.flush() } catch (_: Exception) {}
+            synchronized(writeLock) {
+                try { rawOut.flush() } catch (_: Exception) {}
+            }
         }
         override fun close() {
-            try { rawOut.close() } catch (_: Exception) {}
+            synchronized(writeLock) {
+                try { rawOut.close() } catch (_: Exception) {}
+            }
         }
     }
 

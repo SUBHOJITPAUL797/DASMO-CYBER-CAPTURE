@@ -1,4 +1,4 @@
-const { spawn, exec } = require('child_process');
+const { spawn, exec, execFile } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { app } = require('electron');
@@ -80,20 +80,70 @@ class HardwareDriverBridge extends EventEmitter {
                 if (err) {
                     return resolve({
                         hasPython: false,
+                        hasPackages: false,
+                        hasCamDriver: false,
+                        hasMicDriver: false,
                         version: null,
                         message: 'Python not detected. Please install Python 3.10+.'
                     });
                 }
                 const versionStr = (stdout || stderr || '').trim();
-                
-                // Check opencv, pyvirtualcam, and sounddevice
-                exec(`${pythonCmd} -c "import cv2, pyvirtualcam, sounddevice; print('OK')"`, (pkgErr, pkgStdout) => {
-                    const hasPackages = !pkgErr && pkgStdout.includes('OK');
+
+                const pyScript = [
+                    "import json, winreg",
+                    "has_pkg = True",
+                    "try:",
+                    "    import cv2, pyvirtualcam, sounddevice, numpy",
+                    "except Exception:",
+                    "    has_pkg = False",
+                    "has_cam = False",
+                    "for p in [r'SOFTWARE\\Classes\\CLSID\\{860BB310-5D01-11d0-BD3B-00A0C911CE86}\\Instance\\{5C2CD55C-92AD-4999-8666-912BD3E70010}', r'SOFTWARE\\WOW6432Node\\Classes\\CLSID\\{860BB310-5D01-11d0-BD3B-00A0C911CE86}\\Instance\\{5C2CD55C-92AD-4999-8666-912BD3E70010}']:",
+                    "    try:",
+                    "        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, p):",
+                    "            has_cam = True",
+                    "            break",
+                    "    except Exception:",
+                    "        pass",
+                    "has_mic = False",
+                    "mic_name = ''",
+                    "try:",
+                    "    import sounddevice as sd",
+                    "    for d in sd.query_devices():",
+                    "        n = d.get('name', '').lower()",
+                    "        if any(k in n for k in ['cable', 'dasmo', 'vb-audio']):",
+                    "            has_mic = True",
+                    "            if d.get('max_input_channels', 0) > 0 and not mic_name:",
+                    "                mic_name = d.get('name', '')",
+                    "except Exception:",
+                    "    pass",
+                    "print(json.dumps({'has_pkg': has_pkg, 'has_cam': has_cam, 'has_mic': has_mic, 'mic_name': mic_name}))"
+                ].join("\n");
+
+                execFile(this.pythonPath, ['-c', pyScript], { windowsHide: true }, (pkgErr, pkgStdout) => {
+                    let parsed = { has_pkg: false, has_cam: false, has_mic: false, mic_name: '' };
+                    try {
+                        parsed = JSON.parse((pkgStdout || '').trim().split(/\r?\n/).pop() || '{}');
+                    } catch (_) {}
+
+                    let statusMsg = '✓ Virtual Camera & Microphone Ready';
+                    if (!parsed.has_pkg) {
+                        statusMsg = 'Dependencies needed (click Install Packages)';
+                    } else if (!parsed.has_mic && !parsed.has_cam) {
+                        statusMsg = 'Virtual Camera & Mic drivers not installed — run 1-Click Setup';
+                    } else if (!parsed.has_mic) {
+                        statusMsg = 'Virtual Mic not installed — click "1-Click Setup Mic" for Win+H';
+                    } else if (!parsed.has_cam) {
+                        statusMsg = 'Virtual Camera driver not registered — click Register Camera Driver';
+                    }
+
                     resolve({
                         hasPython: true,
                         version: versionStr,
-                        hasPackages: hasPackages,
-                        message: hasPackages ? '✓ Virtual Camera & Audio Drivers Ready' : 'Dependencies ready to install (opencv-python, pyvirtualcam, sounddevice)'
+                        hasPackages: !!parsed.has_pkg,
+                        hasCamDriver: !!parsed.has_cam,
+                        hasMicDriver: !!parsed.has_mic,
+                        micDeviceName: parsed.mic_name || '',
+                        message: statusMsg
                     });
                 });
             });

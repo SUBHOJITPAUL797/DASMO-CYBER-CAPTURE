@@ -19,6 +19,8 @@ extraResources:
   - from: "drivers"
     to: "drivers"
 
+msiProjectCreated: scripts/msi-hook.js
+
 win:
   target:
     - target: msi
@@ -40,10 +42,13 @@ win:
 msi:
   oneClick: false
   perMachine: true
-  runAfterFinish: true
+  runAfterFinish: false
   createDesktopShortcut: always
   createStartMenuShortcut: true
   shortcutName: DASMO CYBER CAPTURE
+  additionalWixArgs:
+    - "-ext"
+    - "WixUtilExtension"
 
 nsis:
   oneClick: false
@@ -52,4 +57,4 @@ nsis:
   createStartMenuShortcut: true
   shortcutName: DASMO CYBER CAPTURE
   uninstallDisplayName: DASMO CYBER CAPTURE (Uninstall)
-  runAfterFinish: true
+  runAfterFinish: false

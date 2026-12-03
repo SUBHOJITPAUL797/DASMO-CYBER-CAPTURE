@@ -71,8 +71,18 @@ function flushPendingRendererMessages() {
     }
 }
 
+function isSilentArgv(argvList) {
+    const args = argvList || [];
+    return args.some(a =>
+        a === '--hidden' ||
+        a === '--minimized' ||
+        a === '--background' ||
+        a.startsWith('--wake-ip=')
+    );
+}
+
 function createMainWindow() {
-    const isHidden = process.argv.includes('--hidden') || process.argv.includes('--minimized');
+    const isHidden = isSilentArgv(process.argv);
     isRendererReady = false;
     mainWindow = new BrowserWindow({
         width: 1120,
@@ -513,7 +523,7 @@ if (gotTheLock) {
 
         app.on('second-instance', (event, commandLine) => {
             handleWakeArgsOrPendingFile(commandLine);
-            if (commandLine && (commandLine.includes('--hidden') || commandLine.includes('--minimized'))) {
+            if (isSilentArgv(commandLine)) {
                 return;
             }
             openAndFocusMainWindow();

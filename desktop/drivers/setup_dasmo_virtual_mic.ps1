@@ -43,6 +43,12 @@ $camPaths = @(
     'HKLM:\SOFTWARE\Classes\CLSID\{860BB310-5D01-11d0-BD3B-00A0C911CE86}\Instance\{5C2CD55C-92AD-4999-8666-912BD3E70010}',
     'HKLM:\SOFTWARE\WOW6432Node\Classes\CLSID\{860BB310-5D01-11d0-BD3B-00A0C911CE86}\Instance\{5C2CD55C-92AD-4999-8666-912BD3E70010}'
 )
+if (-not (Test-Path $camPaths[0])) {
+    $dll64 = Join-Path $scriptDir "UnityCaptureFilter64.dll"
+    $dll32 = Join-Path $scriptDir "UnityCaptureFilter32.dll"
+    if (Test-Path $dll64) { & regsvr32.exe /s "`"$dll64`"" 2>&1 | Out-Null }
+    if (Test-Path $dll32) { & regsvr32.exe /s "`"$dll32`"" 2>&1 | Out-Null }
+}
 foreach ($cp in $camPaths) {
     if (Test-Path $cp) {
         try {
@@ -90,7 +96,7 @@ if (-not $hasAudioDevice) {
 Restart-Service AudioSrv -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
 
-# 3. DEFINE COM INTERFACE FOR SETTING WINDOWS DEFAULT RECORDING DEVICE
+# 3. DEFINE COM INTERFACE FOR SETTING WINDOWS DEFAULT RECORDING & PRESERVING SPEAKERS
 $typeDefinition = @"
 using System;
 using System.Runtime.InteropServices;
@@ -118,6 +124,28 @@ internal interface IPolicyConfig
     [PreserveSig] int SetEndpointVisibility();
 }
 
+[ComImport]
+[Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+internal class _MMDeviceEnumerator
+{
+}
+
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IMMDevice
+{
+    [PreserveSig] int Activate();
+    [PreserveSig] int OpenPropertyStore();
+    [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string ppstrId);
+    [PreserveSig] int GetState();
+}
+
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IMMDeviceEnumerator
+{
+    [PreserveSig] int EnumAudioEndpoints();
+    [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+}
+
 public class AudioPolicy
 {
     public static int SetDefault(string devId, int role)
@@ -130,6 +158,19 @@ public class AudioPolicy
             return -1;
         }
     }
+
+    public static string GetDefaultRenderId()
+    {
+        try {
+            var enumerator = (IMMDeviceEnumerator)(new _MMDeviceEnumerator());
+            IMMDevice dev;
+            if (enumerator.GetDefaultAudioEndpoint(0, 0, out dev) == 0 && dev != null) {
+                string id;
+                if (dev.GetId(out id) == 0) return id;
+            }
+        } catch (Exception) {}
+        return null;
+    }
 }
 "@
 
@@ -137,75 +178,102 @@ try {
     Add-Type -TypeDefinition $typeDefinition -ErrorAction SilentlyContinue
 } catch {}
 
-# 4. BRAND CAPTURE ENDPOINTS -> "DASMO Virtual Microphone"
-$micCount = 0
-$captureEndpointId = $null
+# Remember user's physical Speakers before VB-Cable install so VB-Cable NEVER steals Default Playback
+$prevPhysicalRenderId = $null
+try {
+    $curRender = [AudioPolicy]::GetDefaultRenderId()
+    if ($curRender -and $curRender -notlike '*{769552b1*') {
+        # Check that it isn't an existing virtual cable
+        $rendGuid = ($curRender -replace '^\{0\.0\.0\.00000000\}\.', '')
+        $rendDesc = [string](Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\$rendGuid\Properties" -ErrorAction SilentlyContinue).'{a45c254e-df1c-4efd-8020-67d146a850e0},2'
+        if ($rendDesc -notlike '*CABLE*' -and $rendDesc -notlike '*VB-Audio*' -and $rendDesc -notlike '*DASMO*') {
+            $prevPhysicalRenderId = $curRender
+        }
+    }
+} catch {}
 
-Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture' -ErrorAction SilentlyContinue | ForEach-Object {
-    $propsPath = Join-Path $_.PSPath 'Properties'
-    if (Test-Path $propsPath) {
-        $props = Get-ItemProperty $propsPath
-        $desc = [string]$props.'{a45c254e-df1c-4efd-8020-67d146a850e0},2'
-        $prov = [string]$props.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6'
-        $drv = [string]$props.'{a8b865dd-2e3d-4094-ad97-e593a70c75d6},8'
-        $guid = $_.PSChildName
+function Apply-DasmoBrandingAndDefaults {
+    $captureEndpointId = $null
 
-        if ($desc -like '*CABLE*' -or $prov -like '*VB-Audio*' -or $drv -like '*VBAudio*' -or $desc -like '*DASMO*' -or $guid -eq '{b1d118cd-be00-4bb9-bd5f-8f36a9fec1e7}') {
-            try {
-                Set-ItemProperty -Path $propsPath -Name '{a45c254e-df1c-4efd-8020-67d146a850e0},2' -Value 'DASMO Virtual Microphone' -Force
-                Set-ItemProperty -Path $propsPath -Name '{b3f8fa53-0004-438e-9002-2d4f3136ac5e},2' -Value 'DASMO Virtual Microphone' -Force
-                Set-ItemProperty -Path $propsPath -Name '{b3f8fa53-0004-438e-9003-51a46e139bfc},6' -Value 'DASMO CYBER CAPTURE' -Force
-                # Force DeviceState = 1 (ACTIVE / PLUGGED IN)
-                Set-ItemProperty -Path $_.PSPath -Name 'DeviceState' -Value 1 -Force
-                # CRITICAL ANTI-ECHO FIX: Disable Windows "Listen to this device" so mic NEVER plays through PC speakers
-                Remove-ItemProperty -Path $propsPath -Name '{24dbb0fc-9311-4b3d-9cf0-18ff155639d4},1' -ErrorAction SilentlyContinue
-                Remove-ItemProperty -Path $propsPath -Name '{24dbb0fc-9311-4b3d-9cf0-18ff155639d4},0' -ErrorAction SilentlyContinue
-                $captureEndpointId = "{0.0.1.00000000}.$guid"
-                $micCount++
-            } catch {
-                Write-Warning "Could not update capture props: $_"
+    Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture' -ErrorAction SilentlyContinue | ForEach-Object {
+        $propsPath = Join-Path $_.PSPath 'Properties'
+        if (Test-Path $propsPath) {
+            $props = Get-ItemProperty $propsPath
+            $desc = [string]$props.'{a45c254e-df1c-4efd-8020-67d146a850e0},2'
+            $prov = [string]$props.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6'
+            $drv = [string]$props.'{a8b865dd-2e3d-4094-ad97-e593a70c75d6},8'
+            $guid = $_.PSChildName
+
+            if ($desc -like '*CABLE*' -or $prov -like '*VB-Audio*' -or $drv -like '*VBAudio*' -or $desc -like '*DASMO*' -or $guid -eq '{b1d118cd-be00-4bb9-bd5f-8f36a9fec1e7}') {
+                try {
+                    Set-ItemProperty -Path $propsPath -Name '{a45c254e-df1c-4efd-8020-67d146a850e0},2' -Value 'DASMO Virtual Microphone' -Force
+                    Set-ItemProperty -Path $propsPath -Name '{b3f8fa53-0004-438e-9002-2d4f3136ac5e},2' -Value 'DASMO Virtual Microphone' -Force
+                    Set-ItemProperty -Path $propsPath -Name '{b3f8fa53-0004-438e-9003-51a46e139bfc},6' -Value 'DASMO CYBER CAPTURE' -Force
+                    Set-ItemProperty -Path $_.PSPath -Name 'DeviceState' -Value 1 -Force
+                    # Disable "Listen to this device" so mic NEVER loops into PC speakers
+                    Remove-ItemProperty -Path $propsPath -Name '{24dbb0fc-9311-4b3d-9cf0-18ff155639d4},1' -ErrorAction SilentlyContinue
+                    Remove-ItemProperty -Path $propsPath -Name '{24dbb0fc-9311-4b3d-9cf0-18ff155639d4},0' -ErrorAction SilentlyContinue
+                    $captureEndpointId = "{0.0.1.00000000}.$guid"
+                } catch {}
             }
         }
     }
-}
 
-# 5. BRAND RENDER ENDPOINTS -> "DASMO Cyber Audio Link"
-$spkCount = 0
-Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render' -ErrorAction SilentlyContinue | ForEach-Object {
-    $propsPath = Join-Path $_.PSPath 'Properties'
-    if (Test-Path $propsPath) {
-        $props = Get-ItemProperty $propsPath
-        $desc = [string]$props.'{a45c254e-df1c-4efd-8020-67d146a850e0},2'
-        $prov = [string]$props.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6'
-        $drv = [string]$props.'{a8b865dd-2e3d-4094-ad97-e593a70c75d6},8'
-        $guid = $_.PSChildName
+    Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render' -ErrorAction SilentlyContinue | ForEach-Object {
+        $propsPath = Join-Path $_.PSPath 'Properties'
+        if (Test-Path $propsPath) {
+            $props = Get-ItemProperty $propsPath
+            $desc = [string]$props.'{a45c254e-df1c-4efd-8020-67d146a850e0},2'
+            $prov = [string]$props.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6'
+            $drv = [string]$props.'{a8b865dd-2e3d-4094-ad97-e593a70c75d6},8'
+            $guid = $_.PSChildName
 
-        if ($desc -like '*CABLE*' -or $prov -like '*VB-Audio*' -or $drv -like '*VBAudio*' -or $desc -like '*DASMO*' -or $guid -eq '{769552b1-cc30-4a27-9d31-892afb20ac9e}') {
-            try {
-                Set-ItemProperty -Path $propsPath -Name '{a45c254e-df1c-4efd-8020-67d146a850e0},2' -Value 'DASMO Cyber Audio Link' -Force
-                Set-ItemProperty -Path $propsPath -Name '{b3f8fa53-0004-438e-9002-2d4f3136ac5e},2' -Value 'DASMO Cyber Audio Link' -Force
-                Set-ItemProperty -Path $propsPath -Name '{b3f8fa53-0004-438e-9003-51a46e139bfc},6' -Value 'DASMO CYBER CAPTURE' -Force
-                # Force DeviceState = 1 (ACTIVE / PLUGGED IN)
-                Set-ItemProperty -Path $_.PSPath -Name 'DeviceState' -Value 1 -Force
-                $spkCount++
-            } catch {
-                Write-Warning "Could not update render props: $_"
+            if ($desc -like '*CABLE*' -or $prov -like '*VB-Audio*' -or $drv -like '*VBAudio*' -or $desc -like '*DASMO*' -or $guid -eq '{769552b1-cc30-4a27-9d31-892afb20ac9e}') {
+                try {
+                    Set-ItemProperty -Path $propsPath -Name '{a45c254e-df1c-4efd-8020-67d146a850e0},2' -Value 'DASMO Cyber Audio Link' -Force
+                    Set-ItemProperty -Path $propsPath -Name '{b3f8fa53-0004-438e-9002-2d4f3136ac5e},2' -Value 'DASMO Cyber Audio Link' -Force
+                    Set-ItemProperty -Path $propsPath -Name '{b3f8fa53-0004-438e-9003-51a46e139bfc},6' -Value 'DASMO CYBER CAPTURE' -Force
+                    Set-ItemProperty -Path $_.PSPath -Name 'DeviceState' -Value 1 -Force
+                } catch {}
             }
         }
     }
+
+    if ($captureEndpointId) {
+        try {
+            [AudioPolicy]::SetDefault($captureEndpointId, 0) | Out-Null
+            [AudioPolicy]::SetDefault($captureEndpointId, 1) | Out-Null
+            [AudioPolicy]::SetDefault($captureEndpointId, 2) | Out-Null
+            Write-Host "[+] 'DASMO Virtual Microphone' configured as Windows Default Recording Device!" -ForegroundColor Green
+        } catch {}
+    }
+
+    # Restore physical speaker output so Windows system sound doesn't route into virtual cable
+    $restoreRenderId = $prevPhysicalRenderId
+    if (-not $restoreRenderId) {
+        Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render' -ErrorAction SilentlyContinue | ForEach-Object {
+            if (-not $restoreRenderId -and ((Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DeviceState -eq 1)) {
+                $propsPath = Join-Path $_.PSPath 'Properties'
+                $desc = [string](Get-ItemProperty $propsPath -ErrorAction SilentlyContinue).'{a45c254e-df1c-4efd-8020-67d146a850e0},2'
+                if ($desc -notlike '*CABLE*' -and $desc -notlike '*VB-Audio*' -and $desc -notlike '*DASMO*') {
+                    $restoreRenderId = "{0.0.0.00000000}.$($_.PSChildName)"
+                }
+            }
+        }
+    }
+    if ($restoreRenderId) {
+        try {
+            [AudioPolicy]::SetDefault($restoreRenderId, 0) | Out-Null
+            [AudioPolicy]::SetDefault($restoreRenderId, 1) | Out-Null
+            [AudioPolicy]::SetDefault($restoreRenderId, 2) | Out-Null
+        } catch {}
+    }
+
+    return $captureEndpointId
 }
 
-# 6. SET AS DEFAULT RECORDING DEVICE FOR WIN+H AND SPEECH INPUT
-if ($captureEndpointId) {
-    try {
-        [AudioPolicy]::SetDefault($captureEndpointId, 0) | Out-Null # eConsole (Default Recording Device)
-        [AudioPolicy]::SetDefault($captureEndpointId, 1) | Out-Null # eMultimedia
-        [AudioPolicy]::SetDefault($captureEndpointId, 2) | Out-Null # eCommunications (Default Communications Device)
-        Write-Host "[+] 'DASMO Virtual Microphone' configured as Windows Default Recording Device!" -ForegroundColor Green
-    } catch {
-        Write-Warning "Could not set default endpoint: $_"
-    }
-}
+# 4-6. BRAND CAPTURE & RENDER ENDPOINTS AND SET DEFAULT RECORDING DEVICE
+Apply-DasmoBrandingAndDefaults | Out-Null
 
 # 7. ENSURE WINDOWS MICROPHONE PRIVACY CONSENT IS ALLOWED
 try {
@@ -231,9 +299,10 @@ try {
     }
 } catch {}
 
-# 8. RESTART WINDOWS AUDIO SERVICE
+# 8. RESTART WINDOWS AUDIO SERVICE & RE-APPLY BRANDING SO ENDPOINTS STICK
 Restart-Service AudioSrv -Force -ErrorAction SilentlyContinue
-Start-Sleep -Seconds 1
+Start-Sleep -Seconds 2
+$finalCap = Apply-DasmoBrandingAndDefaults
 
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host "  DASMO CYBER CAPTURE HARDWARE CONFIGURED SUCCESSFULLY!    " -ForegroundColor Cyan
