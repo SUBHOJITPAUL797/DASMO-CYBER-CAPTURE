@@ -7,7 +7,7 @@ const DEFAULT_WAKE_PORT = 8089;
 /**
  * WakeServer listens for wake signals from the DASMO CYBER CAPTURE Android mobile app.
  * Supports:
- *  1. UDP Broadcast packets on port 8089 (with reuseAddr: true)
+ *  1. UDP Broadcast/Unicast packets on port 8089 (with reuseAddr: true)
  *  2. HTTP GET /wake requests on port 8089
  */
 class WakeServer extends EventEmitter {
@@ -16,7 +16,7 @@ class WakeServer extends EventEmitter {
         this.port = port;
         this.udpSocket = null;
         this.httpServer = null;
-        this.lastWakeTime = 0;
+        this.lastWakeByIp = new Map();
     }
 
     start() {
@@ -38,6 +38,7 @@ class WakeServer extends EventEmitter {
 
                     const isWakeCmd = data.cmd === 'WAKE_DESKTOP' ||
                                       data.action === 'wake' ||
+                                      data.action === 'silent_background' ||
                                       data.app === 'DASMO CYBER CAPTURE' ||
                                       text.includes('WAKE_DESKTOP');
 
@@ -58,6 +59,7 @@ class WakeServer extends EventEmitter {
             });
 
             this.udpSocket.bind(this.port, '0.0.0.0', () => {
+                try { this.udpSocket.setBroadcast(true); } catch (_) {}
                 console.log(`[+] WakeServer UDP broadcast listener active on 0.0.0.0:${this.port}`);
             });
         } catch (e) {
@@ -68,7 +70,6 @@ class WakeServer extends EventEmitter {
     _startHttpServer() {
         try {
             this.httpServer = http.createServer((req, res) => {
-                // Enable CORS
                 res.setHeader('Access-Control-Allow-Origin', '*');
                 res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
                 res.setHeader('Access-Control-Allow-Headers', '*');
@@ -92,7 +93,7 @@ class WakeServer extends EventEmitter {
                     res.end(JSON.stringify({
                         status: 'ok',
                         app: 'DASMO CYBER CAPTURE',
-                        message: 'Desktop client awakened successfully'
+                        message: 'Desktop client awakened silently in background'
                     }));
                 } else {
                     res.writeHead(404, { 'Content-Type': 'text/plain' });
@@ -113,12 +114,14 @@ class WakeServer extends EventEmitter {
     }
 
     _handleWake(phoneIp, port, phoneName, protocol) {
+        if (!phoneIp || phoneIp === '0.0.0.0') return;
         const now = Date.now();
-        // Debounce wake triggers within 1.5 seconds to prevent multi-burst spam
-        if (now - this.lastWakeTime < 1500) {
+        const key = `${phoneIp}:${port}`;
+        const prev = this.lastWakeByIp.get(key) || 0;
+        if (now - prev < 1500) {
             return;
         }
-        this.lastWakeTime = now;
+        this.lastWakeByIp.set(key, now);
 
         console.log(`[WakeServer] Received WAKE signal from ${phoneName} (${phoneIp}:${port}) via ${protocol}`);
         this.emit('wake', { phoneIp, port, phoneName, protocol });

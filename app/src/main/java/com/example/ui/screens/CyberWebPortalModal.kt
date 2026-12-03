@@ -12,25 +12,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -42,19 +36,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.model.CyberStreamStats
-import com.example.ui.theme.CyberBlack
-import com.example.ui.theme.CyberBorder
-import com.example.ui.theme.CyberCyan
-import com.example.ui.theme.CyberGreen
-import com.example.ui.theme.CyberSurface
-import com.example.ui.theme.CyberSurfaceVariant
-import com.example.ui.theme.CyberTextMuted
-import com.example.ui.theme.CyberTextPrimary
-import com.example.ui.theme.CyberTextSecondary
+import com.example.ui.theme.SuperBorder
+import com.example.ui.theme.SuperCard
+import com.example.ui.theme.SuperCardElevated
+import com.example.ui.theme.SuperTextPrimary
+import com.example.ui.theme.SuperTextSecondary
+import com.example.ui.theme.UberBlue
+import com.example.ui.theme.UberBlueDim
+import com.example.ui.theme.UberEmerald
 
 @Composable
 fun CyberWebPortalModal(
@@ -67,12 +61,12 @@ fun CyberWebPortalModal(
     val mjpegUrl = "$portalUrl/video_feed"
 
     Dialog(onDismissRequest = onDismiss) {
-        Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = CyberSurface),
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = SuperCard,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, CyberCyan, RoundedCornerShape(20.dp))
+                .border(1.dp, SuperBorder, RoundedCornerShape(24.dp))
                 .testTag("cyber_web_portal_modal")
         ) {
             Column(
@@ -82,7 +76,6 @@ fun CyberWebPortalModal(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -90,167 +83,176 @@ fun CyberWebPortalModal(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Wifi,
-                            contentDescription = null,
-                            tint = CyberCyan,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "PC PAIRING // ZERO USB",
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = CyberCyan
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(UberBlueDim)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Wifi,
+                                contentDescription = null,
+                                tint = UberBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "PC Quick Connect",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
+                                color = SuperTextPrimary
+                            )
+                            Text(
+                                text = "Scan or copy LAN URL on desktop",
+                                fontSize = 11.sp,
+                                color = SuperTextSecondary
+                            )
+                        }
                     }
 
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(28.dp).testTag("btn_close_portal_modal")
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(SuperCardElevated)
+                            .testTag("btn_close_portal_modal")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Close,
+                            imageVector = Icons.Filled.Close,
                             contentDescription = "Close",
-                            tint = CyberTextSecondary
+                            tint = SuperTextSecondary,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
 
-                // QR Code Display
-                if (qrBitmap != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(160.dp)
-                            .clip(RoundedCornerShape(12.dp) )
-                            .background(Color.White)
-                            .padding(8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Image(
-                            bitmap = qrBitmap.asImageBitmap(),
-                            contentDescription = "PC Pairing QR Code",
-                            modifier = Modifier.size(144.dp)
-                        )
-                    }
-                }
-
-                Text(
-                    text = "Scan from PC browser / camera, or enter URL below:",
-                    fontSize = 12.sp,
-                    color = CyberTextSecondary,
-                    fontFamily = FontFamily.Monospace
-                )
-
-                // Portal URL Box
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(CyberSurfaceVariant)
-                        .border(1.dp, CyberBorder, RoundedCornerShape(10.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                // Clean white QR container
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color.White,
+                    modifier = Modifier.padding(4.dp)
                 ) {
-                    Text(
-                        text = "WEB COMPANION DASHBOARD:",
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = CyberCyan,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        if (qrBitmap != null) {
+                            Image(
+                                bitmap = qrBitmap.asImageBitmap(),
+                                contentDescription = "PC Connect QR Code",
+                                modifier = Modifier.size(164.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.QrCode,
+                                contentDescription = "QR Loading",
+                                tint = Color.Black,
+                                modifier = Modifier.size(120.dp)
+                            )
+                        }
+                    }
+                }
 
+                // Portal URL card
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = SuperCardElevated,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = portalUrl,
-                            fontSize = 13.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                            color = CyberTextPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Desktop Address",
+                                color = SuperTextSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = portalUrl,
+                                color = UberBlue,
+                                fontSize = 13.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         IconButton(
                             onClick = {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("DASMO Cyber URL", portalUrl))
                                 Toast.makeText(context, "URL Copied to clipboard", Toast.LENGTH_SHORT).show()
                             },
-                            modifier = Modifier.size(32.dp).testTag("btn_copy_portal_url")
+                            modifier = Modifier.testTag("btn_copy_portal_url")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.ContentCopy,
+                                imageVector = Icons.Filled.ContentCopy,
                                 contentDescription = "Copy URL",
-                                tint = CyberCyan,
+                                tint = UberBlue,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 }
 
-                // Direct MJPEG Stream Box (for OBS / Virtual Camera bridges)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(CyberSurfaceVariant)
-                        .border(1.dp, CyberBorder, RoundedCornerShape(10.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                // MJPEG Feed card
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = SuperCardElevated,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "OBS / VLC / DIRECTSHOW STREAM FEED:",
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = CyberGreen,
-                        fontWeight = FontWeight.Bold
-                    )
-
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = mjpegUrl,
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = CyberTextSecondary,
-                            modifier = Modifier.weight(1f)
-                        )
-
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Direct Video Feed (OBS / Browser)",
+                                color = SuperTextSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = mjpegUrl,
+                                color = UberEmerald,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         IconButton(
                             onClick = {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("DASMO MJPEG Stream", mjpegUrl))
                                 Toast.makeText(context, "Stream URL Copied", Toast.LENGTH_SHORT).show()
                             },
-                            modifier = Modifier.size(32.dp).testTag("btn_copy_mjpeg_url")
+                            modifier = Modifier.testTag("btn_copy_mjpeg_url")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.ContentCopy,
+                                imageVector = Icons.Filled.ContentCopy,
                                 contentDescription = "Copy Stream URL",
-                                tint = CyberGreen,
+                                tint = UberEmerald,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 }
-
-                // Zero USB notice & Branded Desktop Driver
-                Text(
-                    text = "✓ Native Device Name: \"DASMO CYBER CAPTURE\"\n✓ 1-Click Desktop Installer: In PC Web Companion\n✓ 100% On-The-Air Wi-Fi (Zero USB Cables Required)\n✓ Full-Duplex Phone Mic & Mobile Speaker",
-                    fontSize = 11.sp,
-                    color = CyberTextMuted,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         }
     }

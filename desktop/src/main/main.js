@@ -1,16 +1,18 @@
 const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, shell, clipboard, dialog } = require('electron');
+const { spawn, exec } = require('child_process');
 const path = require('path');
+const os = require('os');
 const fs = require('fs');
 const http = require('http');
 const { NetworkDiscoveryEngine } = require('./discovery');
-const { HardwareDriverBridge, getDriverScriptPath } = require('./bridge');
+const { HardwareDriverBridge, getDriverScriptPath, resolvePythonExecutable } = require('./bridge');
 const { BackgroundRemovalManager } = require('./bg_manager');
 const { checkForDesktopUpdates } = require('./updater');
 const { WakeServer } = require('./wake_server');
 
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
-    app.quit();
+    app.exit(0);
 }
 
 let mainWindow = null;
@@ -21,16 +23,63 @@ let driverBridge = null;
 let bgManager = null;
 let wakeServer = null;
 let activeConnectedDevice = null;
+let isRendererReady = false;
+const pendingRendererMessages = [];
 
+const PENDING_WAKE_FILE = path.join(os.tmpdir(), 'dasmo_pending_wake.json');
+
+function sendToRenderer(channel, payload) {
+    if (mainWindow && !mainWindow.isDestroyed() && isRendererReady) {
+        try {
+            mainWindow.webContents.send(channel, payload);
+        } catch (e) {
+            console.warn('[IPC Send Warning]', e.message);
+        }
+    } else {
+        // Keep last message per channel for state sync once renderer finishes loading
+        const idx = pendingRendererMessages.findIndex(m => m.channel === channel);
+        if (idx >= 0) pendingRendererMessages.splice(idx, 1);
+        pendingRendererMessages.push({ channel, payload });
+    }
+}
+
+function flushPendingRendererMessages() {
+    if (!mainWindow || mainWindow.isDestroyed() || !isRendererReady) return;
+    while (pendingRendererMessages.length > 0) {
+        const msg = pendingRendererMessages.shift();
+        try {
+            mainWindow.webContents.send(msg.channel, msg.payload);
+        } catch (_) {}
+    }
+    if (activeConnectedDevice) {
+        try {
+            mainWindow.webContents.send('connection:changed', activeConnectedDevice);
+        } catch (_) {}
+    }
+    if (driverBridge) {
+        const st = driverBridge.getStatus();
+        try {
+            mainWindow.webContents.send('driver:status_change', {
+                status: st.status,
+                message: st.isActive ? 'DASMO CYBER CAPTURE Virtual Camera active in Windows!' : 'Virtual camera stopped'
+            });
+            mainWindow.webContents.send('driver:audio_status_change', {
+                isAudioActive: st.isAudioActive,
+                deviceIp: st.deviceIp
+            });
+        } catch (_) {}
+    }
+}
 
 function createMainWindow() {
     const isHidden = process.argv.includes('--hidden') || process.argv.includes('--minimized');
+    isRendererReady = false;
     mainWindow = new BrowserWindow({
-        width: 1040,
-        height: 700,
-        minWidth: 840,
-        minHeight: 580,
-        backgroundColor: '#080c14',
+        width: 1120,
+        height: 760,
+        minWidth: 880,
+        minHeight: 620,
+        backgroundColor: '#0b0b0f',
         title: 'DASMO CYBER CAPTURE',
         show: !isHidden,
         icon: path.join(__dirname, '../renderer/assets/icon.png'),
@@ -40,11 +89,17 @@ function createMainWindow() {
             preload: path.join(__dirname, 'preload.js'),
             nodeIntegration: false,
             contextIsolation: true,
-            webSecurity: false
+            webSecurity: false,
+            backgroundThrottling: false // Keep stream state & IPC responsive while in background tray
         }
     });
 
     mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
+
+    mainWindow.webContents.once('did-finish-load', () => {
+        isRendererReady = true;
+        flushPendingRendererMessages();
+    });
 
     mainWindow.once('ready-to-show', () => {
         if (!isHidden) {
@@ -68,7 +123,6 @@ function openAndFocusMainWindow() {
         if (mainWindow.isMinimized()) mainWindow.restore();
         if (!mainWindow.isVisible()) mainWindow.show();
         mainWindow.focus();
-        // Force Windows 10/11 to bring window to the active foreground
         mainWindow.setAlwaysOnTop(true);
         mainWindow.show();
         mainWindow.focus();
@@ -83,17 +137,18 @@ function createPopoutWindow(streamUrl) {
     }
 
     popoutWindow = new BrowserWindow({
-        width: 480,
-        height: 300,
+        width: 520,
+        height: 320,
         minWidth: 320,
         minHeight: 200,
         alwaysOnTop: true,
-        backgroundColor: '#000000',
-        title: 'DASMO Live Camera Viewfinder',
+        backgroundColor: '#0b0b0f',
+        title: 'DASMO Live Camera',
         frame: true,
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
-            contextIsolation: true
+            contextIsolation: true,
+            backgroundThrottling: false
         }
     });
 
@@ -101,15 +156,16 @@ function createPopoutWindow(streamUrl) {
         <!DOCTYPE html>
         <html>
         <head>
-            <title>DASMO CYBER CAPTURE - Pop-Out Viewfinder</title>
+            <title>DASMO Live Camera</title>
             <style>
-                body { margin: 0; background: #000; overflow: hidden; display: flex; align-items: center; justify-content: center; height: 100vh; font-family: monospace; }
+                body { margin: 0; background: #0b0b0f; overflow: hidden; display: flex; align-items: center; justify-content: center; height: 100vh; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
                 canvas, img { width: 100%; height: 100%; object-fit: contain; }
-                .hud { position: absolute; top: 10px; left: 10px; color: #00e5ff; font-size: 11px; background: rgba(8,12,20,0.8); padding: 4px 8px; border-radius: 4px; border: 1px solid #00e5ff; pointer-events: none; z-index: 10; }
+                .hud { position: absolute; top: 12px; left: 12px; color: #fff; font-size: 11px; font-weight: 600; background: rgba(18,18,24,0.8); backdrop-filter: blur(8px); padding: 5px 10px; border-radius: 99px; border: 1px solid rgba(255,255,255,0.12); pointer-events: none; z-index: 10; display: flex; align-items: center; gap: 6px; }
+                .dot { width: 7px; height: 7px; border-radius: 50%; background: #06c167; }
             </style>
         </head>
         <body>
-            <div class="hud">DASMO CYBER CAPTURE // REAL-TIME PREVIEW</div>
+            <div class="hud"><span class="dot"></span>DASMO CAMERA · LIVE</div>
             <canvas id="cv" style="display:none;"></canvas>
             <img id="im" src="${streamUrl}" alt="Live Camera Stream" />
             <script>
@@ -157,101 +213,97 @@ function createTray() {
     const iconPath = path.join(__dirname, '../renderer/assets/icon.png');
     let trayIcon = nativeImage.createFromPath(iconPath);
     if (trayIcon.isEmpty()) {
-        // Fallback transparent dot icon
         trayIcon = nativeImage.createEmpty();
     } else {
         trayIcon = trayIcon.resize({ width: 16, height: 16 });
     }
 
     tray = new Tray(trayIcon);
-    tray.setToolTip('DASMO CYBER CAPTURE // Wireless Call Station');
+    tray.setToolTip('DASMO CYBER CAPTURE // Wireless AirLink');
 
     updateTrayMenu();
 
     tray.on('double-click', () => {
-        if (mainWindow) {
-            mainWindow.show();
-            mainWindow.focus();
-        }
+        openAndFocusMainWindow();
     });
 }
 
 function updateTrayMenu() {
+    if (!tray) return;
     const isConnected = !!activeConnectedDevice;
-    const deviceName = isConnected ? activeConnectedDevice.name : 'No Phone Connected';
+    const camRunning = driverBridge ? driverBridge.getStatus().isActive : false;
+    const deviceName = isConnected ? activeConnectedDevice.name : 'Standby · Ready for Phone';
+
+    tray.setToolTip(
+        isConnected
+            ? `DASMO CYBER CAPTURE — Connected: ${deviceName}${camRunning ? ' (Camera Active)' : ''}`
+            : 'DASMO CYBER CAPTURE — Standby in Background'
+    );
 
     const contextMenu = Menu.buildFromTemplate([
-        { label: `● ${deviceName} (${isConnected ? 'Connected' : 'Standby'})`, enabled: false },
+        { label: `● ${deviceName}${camRunning ? ' · Camera Active' : ''}`, enabled: false },
         { type: 'separator' },
         {
             label: 'Open DASMO Cyber Capture',
-            click: () => {
-                if (mainWindow) {
-                    mainWindow.show();
-                    mainWindow.focus();
-                }
-            }
+            click: () => openAndFocusMainWindow()
         },
         {
             label: 'Quick Controls',
             submenu: [
                 {
-                    label: 'Pause Camera (Privacy Slate)',
+                    label: 'Pause Camera (Freeze Frame)',
                     type: 'checkbox',
-                    click: () => {
-                        sendPhoneControl('pause_video', 'true');
-                    }
+                    click: () => sendPhoneControl('pause_video', 'true')
                 },
                 {
                     label: 'Mute Microphone',
                     type: 'checkbox',
-                    click: () => {
-                        sendPhoneControl('mute', 'true');
-                    }
+                    click: () => sendPhoneControl('mute', 'true')
                 },
                 {
                     label: 'Mute Phone Speaker',
                     type: 'checkbox',
-                    click: () => {
-                        sendPhoneControl('speaker', 'false');
-                    }
+                    click: () => sendPhoneControl('speaker', 'false')
                 },
                 {
                     label: 'Flip Camera (Front/Rear)',
-                    click: () => {
-                        sendPhoneControl('flip', '');
-                    }
+                    click: () => sendPhoneControl('flip', '')
                 }
             ]
         },
         {
-            label: 'Virtual Camera Driver',
+            label: 'Virtual Hardware Bridge',
             submenu: [
                 {
-                    label: 'Start "DASMO CYBER CAPTURE" Device',
+                    label: 'Start "DASMO CAMERA" & Audio',
                     click: () => {
                         if (activeConnectedDevice) {
-                            driverBridge.startVirtualCamera(activeConnectedDevice.ip);
+                            const addr = `${activeConnectedDevice.ip}:${activeConnectedDevice.port || 8080}`;
+                            driverBridge.startVirtualCamera(addr);
+                            driverBridge.startAudioBridge(addr);
                         }
                     }
                 },
                 {
-                    label: 'Stop Virtual Camera Device',
+                    label: 'Stop Virtual Hardware',
                     click: () => {
                         driverBridge.stopVirtualCamera();
+                        driverBridge.stopAudioBridge();
                     }
                 }
             ]
         },
         { type: 'separator' },
         {
-            label: isConnected ? 'Disconnect Phone' : 'Scan for Phones',
+            label: isConnected ? 'Disconnect Phone' : 'Scan Wi-Fi for Phone',
             click: () => {
                 if (isConnected) {
                     activeConnectedDevice = null;
+                    discoveryEngine?.setIsConnected(false);
                     driverBridge.stopVirtualCamera();
+                    driverBridge.stopAudioBridge();
                     updateTrayMenu();
-                    mainWindow?.webContents.send('connection:changed', null);
+                    sendToRenderer('connection:changed', null);
                 } else {
                     discoveryEngine?.scanLocalSubnet();
                 }
@@ -262,13 +314,14 @@ function updateTrayMenu() {
             click: () => {
                 app.isQuitting = true;
                 driverBridge?.stopVirtualCamera();
+                driverBridge?.stopAudioBridge();
                 discoveryEngine?.stopDiscovery();
                 app.quit();
             }
         }
     ]);
 
-    tray?.setContextMenu(contextMenu);
+    tray.setContextMenu(contextMenu);
 }
 
 function sendPhoneControl(action, value = '') {
@@ -276,88 +329,212 @@ function sendPhoneControl(action, value = '') {
     const ip = activeConnectedDevice.ip;
     const port = activeConnectedDevice.port || 8080;
     const url = `http://${ip}:${port}/api/control?action=${encodeURIComponent(action)}&value=${encodeURIComponent(value)}`;
-    
+
     http.get(url, (res) => res.resume()).on('error', (err) => {
         console.warn('[Phone Control Error]', err.message);
     });
 }
 
-app.whenReady().then(() => {
-    discoveryEngine = new NetworkDiscoveryEngine();
-    driverBridge = new HardwareDriverBridge();
-    bgManager = new BackgroundRemovalManager();
-    // Warm up AI background removal worker in background
-    setTimeout(() => {
-        bgManager?.startWorker();
-    }, 2000);
+/**
+ * Connects and launches Virtual Camera + Audio Bridge directly from the Node main process.
+ * Ensures camera & microphone input work seamlessly even when Desktop UI is completely hidden in tray!
+ */
+async function connectAndStartBridgesInMain(phoneIp, port = 8080, phoneName = 'DASMO Phone', forceWake = false) {
+    if (!phoneIp || phoneIp === '127.0.0.1' || phoneIp === '0.0.0.0') return null;
 
-    createMainWindow();
-    createTray();
+    let probed = await discoveryEngine?.probeIp(phoneIp, port);
+    if (!probed && forceWake) {
+        probed = discoveryEngine?.probeAndRegisterDevice(phoneIp, port, phoneName, { is_streaming: true });
+    }
+    if (!probed) return null;
 
-    // Auto-Wake Server: Listens on UDP 8089 and HTTP 8089 for phone wake pulses
-    wakeServer = new WakeServer();
-    wakeServer.on('wake', ({ phoneIp, port, phoneName, protocol }) => {
-        console.log(`[Main] Silent background auto-connect triggered by ${phoneName} (${phoneIp}) via ${protocol}`);
-        // Keep software running silently in background without popping window over user's active apps
-        if (phoneIp) {
-            discoveryEngine?.probeAndRegisterDevice(phoneIp, port || 8080, phoneName);
-            mainWindow?.webContents.send('wake:phone_opened', { phoneIp, port: port || 8080, phoneName });
-        }
+    const isStreaming = forceWake || probed.status?.is_streaming === true;
+    if (!isStreaming) {
+        return probed;
+    }
+
+    const deviceAddr = `${probed.ip}:${probed.port || 8080}`;
+    const alreadyConnectedSameIp = activeConnectedDevice && activeConnectedDevice.ip === probed.ip;
+
+    activeConnectedDevice = probed;
+    discoveryEngine?.setIsConnected(true);
+    discoveryEngine?.saveLastKnownPhone(probed.ip, probed.port || 8080, probed.name);
+
+    // Start native Python Virtual Camera ("DASMO CAMERA") & Audio ("DASMO Virtual Microphone") in background
+    driverBridge?.startVirtualCamera(deviceAddr);
+    driverBridge?.startAudioBridge(deviceAddr);
+
+    updateTrayMenu();
+
+    sendToRenderer('wake:phone_opened', {
+        phoneIp: probed.ip,
+        port: probed.port || 8080,
+        phoneName: probed.name,
+        forceConnect: true
     });
-    wakeServer.start();
+    if (!alreadyConnectedSameIp) {
+        sendToRenderer('connection:changed', probed);
+    }
 
-    // Auto-register Windows startup in tray / background
+    return probed;
+}
+
+function ensureWakeWatchdogRegisteredAndRunning() {
     try {
-        const settings = app.getLoginItemSettings();
-        if (!settings.openAtLogin) {
-            app.setLoginItemSettings({
-                openAtLogin: true,
-                path: process.execPath,
-                args: ['--hidden']
-            });
+        const watchdogScript = getDriverScriptPath('dasmo_wake_listener.pyw');
+        if (!fs.existsSync(watchdogScript)) return;
+
+        const pythonExe = resolvePythonExecutable();
+        let launcherExe = pythonExe;
+        if (pythonExe.toLowerCase().endsWith('python.exe')) {
+            const pythonw = pythonExe.slice(0, -'python.exe'.length) + 'pythonw.exe';
+            if (fs.existsSync(pythonw)) {
+                launcherExe = pythonw;
+            }
+        }
+
+        // Register in HKCU Run so wake listener starts with Windows even if main app is later exited
+        const regCmd = `reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v DasmoCyberWakeWatchdog /t REG_SZ /d "\\"${launcherExe}\\" \\"${watchdogScript}\\"" /f`;
+        exec(regCmd, { windowsHide: true }, () => {});
+
+        // Start watchdog silently if not already active (dasmo_wake_listener enforces single-instance lock)
+        const child = spawn(launcherExe, [watchdogScript], {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true
+        });
+        child.unref();
+    } catch (e) {
+        console.warn('[Main] Wake watchdog setup notice:', e.message);
+    }
+}
+
+function handleWakeArgsOrPendingFile(argvList) {
+    try {
+        let wakeIp = '';
+        let wakePort = 8080;
+        let wakeName = '';
+
+        for (const arg of (argvList || [])) {
+            if (arg.startsWith('--wake-ip=')) wakeIp = arg.slice('--wake-ip='.length).trim();
+            if (arg.startsWith('--wake-port=')) wakePort = parseInt(arg.slice('--wake-port='.length), 10) || 8080;
+            if (arg.startsWith('--wake-name=')) wakeName = arg.slice('--wake-name='.length).trim();
+        }
+
+        if (!wakeIp && fs.existsSync(PENDING_WAKE_FILE)) {
+            const raw = fs.readFileSync(PENDING_WAKE_FILE, 'utf-8');
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.phoneIp && (Date.now() / 1000 - (parsed.timestamp || 0)) < 25) {
+                wakeIp = parsed.phoneIp;
+                wakePort = parsed.port || 8080;
+                wakeName = parsed.phoneName || '';
+            }
+            try { fs.unlinkSync(PENDING_WAKE_FILE); } catch (_) {}
+        }
+
+        if (wakeIp) {
+            console.log(`[Main] Processing cold-start wake target: ${wakeIp}:${wakePort}`);
+            connectAndStartBridgesInMain(wakeIp, wakePort, wakeName || `DASMO Phone (${wakeIp})`, true);
         }
     } catch (_) {}
+}
 
-    discoveryEngine.on('device_discovered', (device) => {
-        mainWindow?.webContents.send('discovery:device_found', device);
+if (gotTheLock) {
+    app.whenReady().then(() => {
+        const userDataDir = app.getPath('userData');
+        discoveryEngine = new NetworkDiscoveryEngine(userDataDir);
+        driverBridge = new HardwareDriverBridge();
+        bgManager = new BackgroundRemovalManager();
+
+        // Warm up AI background removal worker in background
+        setTimeout(() => {
+            bgManager?.startWorker();
+        }, 2000);
+
+        createMainWindow();
+        createTray();
+
+        // Auto-Wake Server: Listens on UDP 8089 and HTTP 8089 for phone Start Stream pulses
+        wakeServer = new WakeServer();
+        wakeServer.on('wake', ({ phoneIp, port, phoneName, protocol }) => {
+            console.log(`[Main] Silent background auto-connect triggered by ${phoneName} (${phoneIp}) via ${protocol}`);
+            if (phoneIp) {
+                connectAndStartBridgesInMain(phoneIp, port || 8080, phoneName, true);
+            }
+        });
+        wakeServer.start();
+
+        // Register Electron tray autostart (--hidden) and lightweight pythonw wake watchdog
+        try {
+            const settings = app.getLoginItemSettings({ path: process.execPath, args: ['--hidden'] });
+            if (!settings.openAtLogin) {
+                app.setLoginItemSettings({
+                    openAtLogin: true,
+                    path: process.execPath,
+                    args: ['--hidden']
+                });
+            }
+        } catch (_) {}
+
+        setTimeout(() => {
+            ensureWakeWatchdogRegisteredAndRunning();
+            handleWakeArgsOrPendingFile(process.argv);
+        }, 800);
+
+        discoveryEngine.on('device_discovered', (device) => {
+            sendToRenderer('discovery:device_found', device);
+
+            // Auto-connect in background when phone is actively streaming (even before wake or after reconnect)
+            if (device?.status?.is_streaming === true) {
+                if (!activeConnectedDevice || (activeConnectedDevice.ip === device.ip && !driverBridge.getStatus().isActive)) {
+                    connectAndStartBridgesInMain(device.ip, device.port || 8080, device.name, false);
+                }
+            }
+        });
+
+        discoveryEngine.on('device_lost', (deviceId) => {
+            sendToRenderer('discovery:device_lost', deviceId);
+        });
+
+        driverBridge.on('status_change', (data) => {
+            sendToRenderer('driver:status_change', data);
+            updateTrayMenu();
+        });
+
+        driverBridge.on('audio_status_change', (data) => {
+            sendToRenderer('driver:audio_status_change', data);
+        });
+
+        discoveryEngine.startDiscovery();
+
+        app.on('activate', () => {
+            if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+        });
+
+        app.on('second-instance', (event, commandLine) => {
+            handleWakeArgsOrPendingFile(commandLine);
+            if (commandLine && (commandLine.includes('--hidden') || commandLine.includes('--minimized'))) {
+                return;
+            }
+            openAndFocusMainWindow();
+        });
     });
 
-    discoveryEngine.on('device_lost', (deviceId) => {
-        mainWindow?.webContents.send('discovery:device_lost', deviceId);
+    app.on('before-quit', () => {
+        app.isQuitting = true;
+        try {
+            wakeServer?.stop();
+            bgManager?.stopWorker();
+            driverBridge?.stopVirtualCamera();
+            driverBridge?.stopAudioBridge();
+            discoveryEngine?.stopDiscovery();
+        } catch (_) {}
     });
 
-    driverBridge.on('status_change', (data) => {
-        mainWindow?.webContents.send('driver:status_change', data);
+    app.on('window-all-closed', () => {
+        // Keep app running in system tray on Windows
     });
-
-    discoveryEngine.startDiscovery();
-
-    app.on('activate', () => {
-        if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
-    });
-
-    app.on('second-instance', (event, commandLine) => {
-        if (commandLine && (commandLine.includes('--hidden') || commandLine.includes('--minimized'))) {
-            return;
-        }
-        openAndFocusMainWindow();
-    });
-});
-
-app.on('before-quit', () => {
-    app.isQuitting = true;
-    try {
-        wakeServer?.stop();
-        bgManager?.stopWorker();
-        driverBridge?.stopVirtualCamera();
-        driverBridge?.stopAudioBridge();
-        discoveryEngine?.stopDiscovery();
-    } catch (_) {}
-});
-
-app.on('window-all-closed', () => {
-    // Keep app running in system tray on Windows
-});
+}
 
 // --- IPC Handlers ---
 ipcMain.handle('discovery:get-devices', () => {
@@ -374,6 +551,9 @@ ipcMain.handle('discovery:scan-now', async () => {
 ipcMain.handle('connection:set-active', (event, device) => {
     activeConnectedDevice = device;
     discoveryEngine?.setIsConnected(!!device);
+    if (device && device.ip) {
+        discoveryEngine?.saveLastKnownPhone(device.ip, device.port || 8080, device.name);
+    }
     updateTrayMenu();
     return true;
 });
@@ -391,7 +571,6 @@ ipcMain.handle('driver:install-deps', async () => {
 });
 
 ipcMain.handle('driver:install-audio', () => {
-    const { exec } = require('child_process');
     const batPath = getDriverScriptPath('setup_dasmo_virtual_mic.bat');
     if (fs.existsSync(batPath)) {
         exec(`powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '${batPath}' -Verb RunAs"`, (err) => {
@@ -403,7 +582,6 @@ ipcMain.handle('driver:install-audio', () => {
 });
 
 ipcMain.handle('driver:uninstall-audio', () => {
-    const { exec } = require('child_process');
     const batPath = getDriverScriptPath('setup_dasmo_virtual_mic.bat');
     if (fs.existsSync(batPath)) {
         exec(`powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '${batPath}' -ArgumentList '-Uninstall' -Verb RunAs"`, (err) => {
@@ -415,7 +593,6 @@ ipcMain.handle('driver:uninstall-audio', () => {
 });
 
 ipcMain.handle('driver:install-cam-driver', () => {
-    const { exec } = require('child_process');
     const batPath = getDriverScriptPath('install_dasmo_camera.bat');
     if (fs.existsSync(batPath)) {
         exec(`powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '${batPath}' -Verb RunAs"`, (err) => {
@@ -427,7 +604,6 @@ ipcMain.handle('driver:install-cam-driver', () => {
 });
 
 ipcMain.handle('driver:configure-device-names', () => {
-    const { exec } = require('child_process');
     const batPath = getDriverScriptPath('setup_dasmo_virtual_mic.bat');
     if (fs.existsSync(batPath)) {
         exec(`powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '${batPath}' -Verb RunAs"`, (err) => {
@@ -507,14 +683,15 @@ ipcMain.handle('window:popout', (event, streamUrl) => {
 });
 
 ipcMain.handle('autostart:get', () => {
-    const settings = app.getLoginItemSettings();
+    const settings = app.getLoginItemSettings({ path: process.execPath, args: ['--hidden'] });
     return settings.openAtLogin;
 });
 
 ipcMain.handle('autostart:set', (event, enable) => {
     app.setLoginItemSettings({
         openAtLogin: enable,
-        path: process.execPath
+        path: process.execPath,
+        args: enable ? ['--hidden'] : []
     });
     return true;
 });
@@ -584,4 +761,3 @@ ipcMain.handle('capture:save-image', async (event, { dataUrl, defaultName }) => 
         return { success: false, error: err.message };
     }
 });
-

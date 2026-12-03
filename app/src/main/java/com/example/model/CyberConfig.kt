@@ -59,7 +59,7 @@ data class CyberConfig(
     val isVideoPaused: Boolean = false,
     val activeFilter: CyberFilter = CyberFilter.NONE,
     val showGrid: Boolean = true,
-    val showTargetReticle: Boolean = true,
+    val showTargetReticle: Boolean = false,
     
     // Audio capture settings (Phone Mic -> PC Input)
     val isMicMuted: Boolean = false,

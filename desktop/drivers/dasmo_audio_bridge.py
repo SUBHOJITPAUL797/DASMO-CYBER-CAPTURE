@@ -644,6 +644,37 @@ class PhoneMicToPcReceiver:
 speaker_relay = PcToPhoneSpeakerTransmitter(PHONE_IP, PORT)
 mic_receiver = PhoneMicToPcReceiver(PHONE_IP, PORT)
 
+
+def start_parent_watchdog():
+    """Monitors parent Electron process; exits cleanly if parent dies to prevent orphaned loopback locks."""
+    if os.name != 'nt':
+        return
+    try:
+        ppid = os.getppid()
+        if not ppid or ppid <= 4:
+            return
+        handle = ctypes.windll.kernel32.OpenProcess(0x00100000, False, ppid)
+        if not handle:
+            return
+
+        def _watch():
+            try:
+                res = ctypes.windll.kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
+                ctypes.windll.kernel32.CloseHandle(handle)
+                if res == 0:
+                    speaker_relay.running = False
+                    mic_receiver.running = False
+                    os._exit(0)
+            except Exception:
+                pass
+
+        threading.Thread(target=_watch, daemon=True).start()
+    except Exception:
+        pass
+
+
+start_parent_watchdog()
+
 print("\n[*] DASMO Audio Bridge running. Audio synchronization active.", flush=True)
 print("[*] Press Ctrl+C to stop.\n", flush=True)
 

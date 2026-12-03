@@ -235,10 +235,10 @@ private fun CyberLoginView(
                 }
 
                 Text(
-                    text = "DASMO CYBER CAPTURE",
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 20.sp,
+                    text = "DASMO Studio",
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 22.sp,
                     color = Color.White,
                     letterSpacing = 1.5.sp
                 )
@@ -480,10 +480,10 @@ private fun CyberPendingApprovalView(
 
                 Text(
                     text = "AWAITING APPROVAL",
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 18.sp,
-                    color = Color(0xFFFFB300),
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 19.sp,
+                    color = CyberAmber,
                     letterSpacing = 1.5.sp
                 )
 
@@ -600,49 +600,48 @@ private fun CyberDeviceMismatchView(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(76.dp)
+                        .size(72.dp)
                         .clip(CircleShape)
-                        .background(Color.Red.copy(alpha = 0.15f)),
+                        .background(CyberRed.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.ReportProblem,
                         contentDescription = null,
-                        modifier = Modifier.size(42.dp),
-                        tint = Color.Red
+                        modifier = Modifier.size(38.dp),
+                        tint = CyberRed
                     )
                 }
 
                 Text(
-                    text = "DEVICE MISMATCH",
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 18.sp,
-                    color = Color(0xFFFF5252),
-                    letterSpacing = 1.5.sp
+                    text = "Device Mismatch",
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp,
+                    color = CyberRed
                 )
 
                 Text(
-                    text = "This account is bound to another physical device. For high security, this software is strictly restricted to one hardware device at a time.",
-                    fontSize = 12.sp,
-                    color = Color.LightGray,
+                    text = "This account is bound to another physical device. For security, access is limited to one authorized device at a time.",
+                    fontSize = 13.sp,
+                    color = CyberTextSecondary,
                     textAlign = TextAlign.Center
                 )
 
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.Black.copy(alpha = 0.4f),
-                    border = BorderStroke(1.dp, Color.Red.copy(alpha = 0.3f))
+                    shape = RoundedCornerShape(16.dp),
+                    color = CyberSurfaceVariant,
+                    border = BorderStroke(1.dp, CyberRed.copy(alpha = 0.28f))
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        DetailRow("EMAIL", user.email)
-                        DetailRow("REGISTERED DEVICE", registeredDeviceModel)
-                        DetailRow("CURRENT PHONE", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
-                        DetailRow("SOLUTION", "Ask Admin to click 'Unbind PC/Device'")
+                        DetailRow("Email", user.email)
+                        DetailRow("Registered Device", registeredDeviceModel)
+                        DetailRow("Current Phone", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+                        DetailRow("Resolution", "Ask Admin to unbind old device")
                     }
                 }
 
@@ -654,24 +653,24 @@ private fun CyberDeviceMismatchView(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = CyberRed)
                 ) {
                     Icon(Icons.Default.ContentCopy, contentDescription = null, tint = Color.White)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Copy Unbind Details for Admin", color = Color.White, fontSize = 12.sp)
+                    Text("Copy Unbind Details", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
 
                 OutlinedButton(
                     onClick = onSignOut,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, Color.Gray)
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, CyberBorder)
                 ) {
-                    Text("Sign Out", color = Color.White, fontSize = 12.sp)
+                    Text("Sign Out", color = CyberTextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 }
             }
         }
@@ -687,10 +686,10 @@ private fun DetailRow(label: String, value: String) {
     ) {
         Text(
             text = label,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = FontFamily.Default,
             fontSize = 11.sp,
-            color = Color.Gray,
-            fontWeight = FontWeight.Bold
+            color = CyberTextSecondary,
+            fontWeight = FontWeight.SemiBold
         )
         Text(
             text = value,
@@ -719,7 +718,7 @@ private fun CyberAdminFloatingBadge(
         FloatingActionButton(
             onClick = { showDialog = true },
             containerColor = CyberCyan,
-            contentColor = Color.Black,
+            contentColor = Color.White,
             shape = CircleShape
         ) {
             Icon(Icons.Default.AdminPanelSettings, contentDescription = "Admin Panel")
@@ -734,11 +733,11 @@ private fun CyberAdminFloatingBadge(
                     Icon(Icons.Default.Security, contentDescription = null, tint = CyberCyan)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Cyber Capture Admin",
-                        fontFamily = FontFamily.Monospace,
+                        text = "Studio Admin",
+                        fontFamily = FontFamily.Default,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = Color.White
+                        fontSize = 17.sp,
+                        color = CyberTextPrimary
                     )
                 }
             },
@@ -749,10 +748,10 @@ private fun CyberAdminFloatingBadge(
                         .heightIn(max = 420.dp)
                 ) {
                     Text(
-                        text = "Collection: dasmo_cyber_capture_users (${allUsers.size} users)",
+                        text = "${allUsers.size} registered accounts",
                         fontSize = 12.sp,
-                        color = CyberCyan,
-                        modifier = Modifier.padding(bottom = 8.dp)
+                        color = CyberTextSecondary,
+                        modifier = Modifier.padding(bottom = 10.dp)
                     )
 
                     LazyColumn(
@@ -762,49 +761,53 @@ private fun CyberAdminFloatingBadge(
                         items(allUsers) { u ->
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
-                                colors = CardDefaults.cardColors(containerColor = Color.Black.copy(alpha = 0.5f)),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = CyberSurfaceVariant),
                                 border = BorderStroke(
                                     1.dp,
-                                    if (u.isApproved) CyberCyan.copy(alpha = 0.5f) else Color.Red.copy(alpha = 0.5f)
+                                    if (u.isApproved) CyberGreen.copy(alpha = 0.4f) else CyberRed.copy(alpha = 0.4f)
                                 )
                             ) {
-                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(text = u.email, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White)
-                                    Text(text = "Device: ${u.deviceModel.ifEmpty { "None" }} (${if (u.deviceId.isNotEmpty()) "Bound" else "Unbound"})", fontSize = 10.sp, color = Color.Gray)
-                                    Text(text = "Status: ${if (u.isApproved) "APPROVED" else "PENDING"}", fontSize = 10.sp, color = if (u.isApproved) Color(0xFF00E676) else Color(0xFFFF9100))
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(text = u.email, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = CyberTextPrimary)
+                                    Text(text = "Device: ${u.deviceModel.ifEmpty { "None" }} (${if (u.deviceId.isNotEmpty()) "Bound" else "Unbound"})", fontSize = 11.sp, color = CyberTextSecondary)
+                                    Text(text = "Status: ${if (u.isApproved) "APPROVED" else "PENDING"}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (u.isApproved) CyberGreen else CyberAmber)
 
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         if (!u.isApproved) {
                                             Button(
                                                 onClick = { authViewModel.approveUser(u.email) },
-                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676)),
-                                                modifier = Modifier.weight(1f).height(32.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = CyberGreen),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.weight(1f).height(34.dp),
                                                 contentPadding = PaddingValues(2.dp)
                                             ) {
-                                                Text("Approve", fontSize = 10.sp, color = Color.Black, fontWeight = FontWeight.Bold)
+                                                Text("Approve", fontSize = 11.sp, color = Color.Black, fontWeight = FontWeight.Bold)
                                             }
                                         } else {
                                             Button(
                                                 onClick = { authViewModel.revokeUser(u.email) },
-                                                colors = ButtonDefaults.buttonColors(containerColor = Color.DarkGray),
-                                                modifier = Modifier.weight(1f).height(32.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = CyberSurface),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.weight(1f).height(34.dp),
                                                 contentPadding = PaddingValues(2.dp)
                                             ) {
-                                                Text("Revoke", fontSize = 10.sp, color = Color.White)
+                                                Text("Revoke", fontSize = 11.sp, color = CyberTextPrimary)
                                             }
                                         }
 
                                         if (u.deviceId.isNotEmpty()) {
                                             OutlinedButton(
                                                 onClick = { authViewModel.unbindDevice(u.email) },
-                                                modifier = Modifier.weight(1f).height(32.dp),
+                                                modifier = Modifier.weight(1f).height(34.dp),
+                                                shape = RoundedCornerShape(10.dp),
                                                 contentPadding = PaddingValues(2.dp),
                                                 border = BorderStroke(1.dp, CyberCyan)
                                             ) {
-                                                Text("Unbind", fontSize = 10.sp, color = CyberCyan)
+                                                Text("Unbind", fontSize = 11.sp, color = CyberCyan)
                                             }
                                         }
                                     }

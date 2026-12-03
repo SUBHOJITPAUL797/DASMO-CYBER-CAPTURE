@@ -66,6 +66,7 @@ class HardwareDriverBridge extends EventEmitter {
         this.audioProcess = null;
         this.isActive = false;
         this.currentDeviceIp = null;
+        this.currentAudioIp = null;
         this.status = 'idle'; // idle | launching | running | error
         this.pythonPath = resolvePythonExecutable();
     }
@@ -115,6 +116,11 @@ class HardwareDriverBridge extends EventEmitter {
     }
 
     startVirtualCamera(phoneIp) {
+        // Idempotent guard: skip respawning if already active/launching for the exact same phone target
+        if (this.bridgeProcess && this.currentDeviceIp === phoneIp && (this.status === 'running' || this.status === 'launching')) {
+            this.emit('status_change', { status: this.status, message: 'DASMO CYBER CAPTURE Virtual Camera active in Windows!' });
+            return;
+        }
         if (this.isActive && this.bridgeProcess) {
             this.stopVirtualCamera();
         }
@@ -228,9 +234,13 @@ class HardwareDriverBridge extends EventEmitter {
     }
 
     startAudioBridge(phoneIp) {
+        if (this.audioProcess && this.currentAudioIp === phoneIp) {
+            return;
+        }
         if (this.audioProcess) {
             this.stopAudioBridge();
         }
+        this.currentAudioIp = phoneIp;
 
         this.pythonPath = resolvePythonExecutable();
         const scriptPath = getDriverScriptPath('dasmo_audio_bridge.py');
@@ -253,18 +263,25 @@ class HardwareDriverBridge extends EventEmitter {
             this.audioProcess.on('exit', (code) => {
                 console.log(`[Audio Bridge] Process exited with code ${code}`);
                 this.audioProcess = null;
+                this.currentAudioIp = null;
+                this.emit('audio_status_change', { isAudioActive: false });
             });
 
             this.audioProcess.on('error', (err) => {
                 console.error('[Audio Bridge Process Error]', err);
                 this.audioProcess = null;
+                this.currentAudioIp = null;
+                this.emit('audio_status_change', { isAudioActive: false });
             });
+
+            this.emit('audio_status_change', { isAudioActive: true, deviceIp: phoneIp });
         } catch (e) {
             console.warn('[Audio Bridge Error]', e.message);
         }
     }
 
     stopAudioBridge() {
+        this.currentAudioIp = null;
         if (this.audioProcess) {
             forceKillProcess(this.audioProcess);
             this.audioProcess = null;

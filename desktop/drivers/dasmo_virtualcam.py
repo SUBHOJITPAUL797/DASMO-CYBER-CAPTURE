@@ -16,7 +16,43 @@ import socket
 import select
 import base64
 import urllib.request
+import ctypes
 import numpy as np
+
+
+def start_parent_watchdog(on_parent_exit=None):
+    """Monitors parent Electron process via Win32 handle; cleanly exits if parent dies to avoid orphaned locks."""
+    if os.name != 'nt':
+        return
+    try:
+        ppid = os.getppid()
+        if not ppid or ppid <= 4:
+            return
+        SYNCHRONIZE = 0x00100000
+        WAIT_OBJECT_0 = 0x00000000
+        handle = ctypes.windll.kernel32.OpenProcess(SYNCHRONIZE, False, ppid)
+        if not handle:
+            return
+
+        def _watch():
+            try:
+                res = ctypes.windll.kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
+                ctypes.windll.kernel32.CloseHandle(handle)
+                if res == WAIT_OBJECT_0:
+                    print("[Watchdog] Parent Electron process terminated. Cleaning up virtual camera...", flush=True)
+                    if on_parent_exit:
+                        try:
+                            on_parent_exit()
+                        except Exception:
+                            pass
+                    os._exit(0)
+            except Exception:
+                pass
+
+        t = threading.Thread(target=_watch, daemon=True)
+        t.start()
+    except Exception:
+        pass
 
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace', line_buffering=True)
@@ -450,16 +486,18 @@ class MjpegJpegGrabber:
 
 print("[*] Connecting via WebSocket (zero green-screen mode)...")
 grabber = WebSocketJpegGrabber(PHONE_IP, PORT)
-for _ in range(50):
+start_parent_watchdog(on_parent_exit=grabber.release)
+
+for _ in range(120):
     if grabber.has_first_frame:
         break
     time.sleep(0.1)
 
 if not grabber.has_first_frame:
-    print("[!] WebSocket: no frame. Trying manual MJPEG fallback...")
+    print("[!] WebSocket: waiting on first frame, trying MJPEG fallback...")
     grabber.release()
     grabber = MjpegJpegGrabber(HTTP_URL)
-    for _ in range(60):
+    for _ in range(120):
         if grabber.has_first_frame:
             break
         time.sleep(0.1)

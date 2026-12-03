@@ -3,114 +3,123 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>DASMO CYBER CAPTURE // Windows Desktop Station</title>
+    <title>DASMO CYBER CAPTURE // AirLink Studio</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700;800&family=Orbitron:wght@700;900&family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="styles/cyber-theme.css">
 </head>
 <body>
-    <!-- Frameless Window Custom Titlebar -->
+    <!-- Clean Frameless Window Header -->
     <div class="titlebar">
         <div class="titlebar-brand">
-            <div class="brand-dot"></div>
-            <span>DASMO CYBER CAPTURE // AIRLINK DESKTOP</span>
+            <div class="brand-pill-logo">D</div>
+            <span>DASMO Studio</span>
+            <span class="brand-subtitle">AirLink Pro</span>
         </div>
         <div class="titlebar-controls">
-            <button class="win-btn" id="btnMin" title="Minimize">─</button>
-            <button class="win-btn" id="btnMax" title="Maximize">□</button>
-            <button class="win-btn close-btn" id="btnClose" title="Close to Tray">✕</button>
+            <button class="win-btn" id="btnMin" title="Minimize">
+                <svg width="12" height="12" viewBox="0 0 12 12"><rect y="5" width="12" height="1.5" rx="0.75" fill="currentColor"/></svg>
+            </button>
+            <button class="win-btn" id="btnMax" title="Maximize">
+                <svg width="11" height="11" viewBox="0 0 12 12"><rect x="1" y="1" width="10" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+            </button>
+            <button class="win-btn close-btn" id="btnClose" title="Minimize to Background Tray">
+                <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </button>
         </div>
     </div>
 
-    <!-- Main App Container -->
+    <!-- Main Application Shell -->
     <div class="app-container">
-        <!-- Sidebar -->
+        <!-- Super-App Navigation Rail -->
         <aside class="sidebar">
-            <div class="sidebar-section-title">NAVIGATION</div>
+            <div class="sidebar-section-title">Workspace</div>
             <div class="nav-menu">
                 <div class="nav-item active" data-view="dashboard">
-                    <span>📹</span> <span>Live Viewfinder</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+                    <span>Live Camera</span>
                 </div>
                 <div class="nav-item" data-view="drivers">
-                    <span>⚙️</span> <span>Desktop Driver</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/></svg>
+                    <span>PC Drivers & Mic</span>
                 </div>
                 <div class="nav-item" data-view="settings">
-                    <span>🛠️</span> <span>Settings & Auto-Start</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    <span>Preferences</span>
                 </div>
             </div>
 
-            <div style="margin-top: 14px;" class="sidebar-section-title">
-                <span>DISCOVERED PHONES</span>
-            </div>
-            
+            <div class="sidebar-section-title" style="margin-top: 6px;">Nearby Phones</div>
             <div class="device-list" id="deviceList">
-                <div style="font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); padding: 8px;">
-                    Scanning local Wi-Fi...
+                <div style="font-size: 12px; color: var(--text-muted); padding: 10px 8px;">
+                    Searching local Wi-Fi...
                 </div>
             </div>
 
             <div style="margin-top: auto; display: flex; flex-direction: column; gap: 8px;">
-                <button class="hud-btn" style="width: 100%; justify-content: center; padding: 8px;" id="btnScanNow">
-                    🔄 Rescan Network
+                <button class="hud-btn hud-btn-primary" style="width: 100%; justify-content: center; padding: 10px;" id="btnScanNow">
+                    Scan Wi-Fi Now
                 </button>
-                <button class="hud-btn" style="width: 100%; justify-content: center; padding: 8px; border-color: var(--border-color); color: var(--text-secondary);" id="btnManualConnect">
-                    ➕ Manual IP Pair
+                <button class="hud-btn" style="width: 100%; justify-content: center; padding: 9px;" id="btnManualConnect">
+                    + Pair via IP Address
                 </button>
             </div>
         </aside>
 
-        <!-- Main Workspace -->
+        <!-- Main Studio Content -->
         <main class="main-content">
-            <!-- View 1: Main Dashboard -->
-            <div id="viewDashboard" class="view-panel" style="display: flex; flex-direction: column; gap: 14px;">
-                <!-- Status Header Bar -->
+            <!-- View 1: Live Camera Dashboard -->
+            <div id="viewDashboard" class="view-panel" style="display: flex; flex-direction: column; gap: 15px;">
+                <!-- Live Status Tracker Bar -->
                 <div class="status-header">
                     <div class="status-left">
                         <div class="live-indicator live-off" id="livePill">
-                            <div class="pulse" id="pulseDot" style="background: var(--red);"></div>
-                            <span id="txtLiveStatus">DISCONNECTED</span>
+                            <div class="pulse" id="pulseDot" style="background: var(--text-muted);"></div>
+                            <span id="txtLiveStatus">Ready to Pair</span>
                         </div>
-                        <div style="font-family: var(--font-mono); font-size: 12px; color: var(--text-primary);">
-                            <span id="activePhoneName">No Phone Active</span> · <span id="activePhoneIp" style="color: var(--text-secondary);">Connect on Wi-Fi</span> · <span id="activeAudioDevice" style="color: var(--cyan);">🔊 Phone Speaker</span>
+                        <div class="status-summary">
+                            <span id="activePhoneName">Waiting for phone</span>
+                            <span class="status-chip-muted" id="activePhoneIp">Tap Start in phone app</span>
+                            <span class="status-chip-audio" id="activeAudioDevice">Phone Speaker</span>
                         </div>
                     </div>
-                    <div style="display: flex; align-items: center; gap: 14px; font-family: var(--font-mono); font-size: 11px;">
-                        <div id="driverStatusBadge" style="color: var(--text-muted);">Virtual Cam: Stopped</div>
-                        <div style="color: var(--cyan);" id="liveClock">00:00:00</div>
+                    <div style="display: flex; align-items: center; gap: 12px; font-size: 12px;">
+                        <div id="driverStatusBadge" class="hud-pill" style="color: var(--text-secondary);">Virtual Cam: Standby</div>
+                        <div style="color: var(--text-secondary); font-weight: 600; font-variant-numeric: tabular-nums;" id="liveClock">00:00:00</div>
                     </div>
                 </div>
 
-                <!-- 16:9 Viewfinder -->
+                <!-- Theater 16:9 Viewfinder -->
                 <div class="viewfinder-wrapper">
                     <canvas class="video-stream-img" id="videoCanvas" style="display: none; width: 100%; height: 100%; object-fit: contain;"></canvas>
-                    <img class="video-stream-img" id="videoFeedImg" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='640' height='360' viewBox='0 0 640 360'><rect width='640' height='360' fill='%23080c14'/><text x='50%25' y='50%25' font-family='monospace' font-size='14' fill='%2300e5ff' text-anchor='middle' dominant-baseline='middle'>[ DASMO CYBER CAPTURE // WAITING FOR AIR LINK FEED ]</text></svg>" alt="Camera Feed" />
-                    
+                    <img class="video-stream-img" id="videoFeedImg" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='640' height='360' viewBox='0 0 640 360'><rect width='640' height='360' fill='%230b0b0f'/><text x='50%25' y='47%25' font-family='sans-serif' font-weight='600' font-size='16' fill='%23ffffff' text-anchor='middle' dominant-baseline='middle'>Waiting for Phone Stream</text><text x='50%25' y='56%25' font-family='sans-serif' font-size='12' fill='%236e6e80' text-anchor='middle' dominant-baseline='middle'>Open DASMO on Android and tap Start Camera Stream</text></svg>" alt="Camera Feed" />
+
                     <div class="viewfinder-hud">
                         <div class="hud-top">
                             <div style="display: flex; align-items: center; gap: 8px;">
-                                <span id="hudResolution">RES: 720p HD · 60 FPS</span>
-                                <span id="hudBgBadge" style="font-size: 10px; font-family: var(--font-mono); color: var(--cyan); background: rgba(0, 229, 255, 0.12); border: 1px solid rgba(0, 229, 255, 0.35); padding: 2px 7px; border-radius: 4px;">WEBCAM BG: RAW</span>
+                                <span class="hud-pill" id="hudResolution">720p HD · 60 FPS</span>
+                                <span class="hud-pill" id="hudBgBadge" style="color: var(--uber-green);">Webcam: Crisp Raw</span>
                             </div>
                             <div style="display: flex; gap: 8px;">
-                                <button class="hud-btn" id="btnPopout">↗ Pop-Out Window</button>
-                                <button class="hud-btn" id="btnSnapshot">📸 Snapshot</button>
+                                <button class="hud-btn hud-btn-glass" id="btnPopout">Pop-Out</button>
+                                <button class="hud-btn hud-btn-glass" id="btnSnapshot">Snapshot</button>
                             </div>
                         </div>
                         <div class="hud-bottom">
-                            <span id="hudLatency" style="color: var(--green);">LATENCY: &lt;25ms (Real-Time)</span>
-                            <span id="hudLinkQuality">LINK: 100% AIR LINK WI-FI</span>
-                            <span id="hudZoomLabel">ZOOM: 1.0x</span>
+                            <span class="hud-pill" id="hudLatency" style="color: var(--uber-green);">&lt;20ms Real-Time</span>
+                            <span class="hud-pill" id="hudLinkQuality">Wi-Fi AirLink 100%</span>
+                            <span class="hud-pill" id="hudZoomLabel">Zoom 1.0x</span>
                         </div>
                     </div>
                 </div>
 
-                <!-- In-Call Control Bar -->
+                <!-- Quick Hardware Action Dock -->
                 <div class="control-dock">
                     <button class="call-btn" id="btnPauseVideo">
-                        <span>⏸️</span> <span id="lblPauseVideo">Pause Video</span>
+                        <span>⏸</span> <span id="lblPauseVideo">Pause Video</span>
                     </button>
                     <button class="call-btn" id="btnMuteMic">
-                        <span>🎤</span> <span id="lblMuteMic">Mute Mic</span>
+                        <span>🎙️</span> <span id="lblMuteMic">Mute Mic</span>
                     </button>
                     <button class="call-btn" id="btnSpeaker">
                         <span>🔊</span> <span id="lblSpeaker">Speaker: ON</span>
@@ -119,216 +128,202 @@
                         <span>🔄</span> <span>Flip Camera</span>
                     </button>
                     <button class="call-btn" id="btnTorch">
-                        <span>⚡</span> <span>Torch Flash</span>
+                        <span>⚡</span> <span>Flashlight</span>
                     </button>
                     <button class="call-btn" id="btnStartDriver">
                         <span>📹</span> <span id="lblDriverBtn">Start Virtual Cam</span>
                     </button>
                 </div>
 
-                <!-- Portal Live Photo AI Background Toolbar -->
+                <!-- Studio AI Portrait Photo Spotlight Card -->
                 <div class="portal-bg-toolbar" id="portalBgToolbar">
                     <div class="portal-bg-toolbar-title">
-                        <span style="font-size: 20px;">🎯</span>
-                        <div style="display: flex; flex-direction: column;">
+                        <div class="spotlight-badge">✨</div>
+                        <div style="display: flex; flex-direction: column; gap: 2px;">
                             <div style="display: flex; align-items: center; gap: 8px;">
-                                <span style="font-weight: 800; color: #fff; font-size: 13px; letter-spacing: 0.5px;">STUDIO AI PORTAL PHOTO · BACKGROUND REMOVER</span>
-                                <span style="font-size: 9px; color: var(--green); font-family: var(--font-mono); font-weight: 700; background: rgba(0, 230, 118, 0.15); border: 1px solid rgba(0, 230, 118, 0.4); padding: 1px 6px; border-radius: 4px;" id="badgeWebcamBg">LIVE FEED: CRISP RAW</span>
+                                <span style="font-weight: 700; color: #fff; font-size: 14px;">Studio AI Photo & Background Remover</span>
+                                <span style="font-size: 10.5px; color: var(--uber-green); font-weight: 700; background: rgba(6, 193, 103, 0.14); padding: 2px 8px; border-radius: 99px;" id="badgeWebcamBg">Ready (~1.2s)</span>
                             </div>
-                            <span style="font-size: 10px; color: var(--text-secondary);">Position candidate in live view → Click button → Deep AI removes BG with Photoshop-clean edges</span>
+                            <span style="font-size: 12px; color: var(--text-secondary);">Instant passport & portal photo cutouts with clean edges</span>
                         </div>
                     </div>
                     <div class="portal-bg-toolbar-actions">
-                        <span style="font-size: 10px; font-family: var(--font-mono); color: var(--text-muted);">TARGET BG:</span>
-                        <button class="bg-mode-btn glow-white active" id="btnBgWhite" data-mode="color" data-r="255" data-g="255" data-b="255" style="background: #ffffff; color: #000; font-weight: 800; border-color: #fff;">
-                            ⚪ Pure White (SSC/Govt)
+                        <button class="bg-mode-btn glow-white active" id="btnBgWhite" data-mode="color" data-r="255" data-g="255" data-b="255" style="background: #ffffff; color: #000;">
+                            White
                         </button>
-                        <button class="bg-mode-btn" id="btnBgBlue" data-mode="color" data-r="30" data-g="136" data-b="229" style="background: #1e88e5; color: #fff; font-weight: 700;">
-                            🔵 Blue
+                        <button class="bg-mode-btn" id="btnBgBlue" data-mode="color" data-r="30" data-g="136" data-b="229" style="background: #1e88e5; color: #fff;">
+                            Blue
                         </button>
-                        <button class="bg-mode-btn" id="btnBgRed" data-mode="color" data-r="229" data-g="57" data-b="53" style="background: #e53935; color: #fff; font-weight: 700;">
-                            🔴 Red
+                        <button class="bg-mode-btn" id="btnBgRed" data-mode="color" data-r="229" data-g="57" data-b="53" style="background: #e53935; color: #fff;">
+                            Red
                         </button>
                         <div class="portal-bg-custom">
-                            <input type="color" id="inputCustomBgColor" value="#00e5ff" style="width: 24px; height: 24px; border: none; border-radius: 4px; cursor: pointer; background: transparent;" title="Pick custom color">
-                            <span style="font-size: 10px; font-family: var(--font-mono); color: var(--text-primary);" id="lblCustomColorHex">#00E5FF</span>
-                            <button class="hud-btn" id="btnApplyCustomBg" style="padding: 3px 8px; font-size: 10px;">
-                                🎨 Custom
-                            </button>
+                            <input type="color" id="inputCustomBgColor" value="#276ef1" style="width: 22px; height: 22px; border: none; border-radius: 50%; cursor: pointer; background: transparent;" title="Pick custom color">
+                            <span style="font-size: 11px; font-weight: 600; color: var(--text-secondary);" id="lblCustomColorHex">#276EF1</span>
+                            <button class="hud-btn" id="btnApplyCustomBg" style="padding: 4px 10px; font-size: 11px;">Apply</button>
                         </div>
-                        <button class="bg-mode-btn btn-capture-studio" id="btnStudioCapture" style="background: linear-gradient(135deg, #00e5ff 0%, #00b0ff 100%); color: #000; font-weight: 800; border-color: #00e5ff; box-shadow: 0 0 16px rgba(0, 229, 255, 0.5); padding: 8px 16px; font-size: 12px; gap: 6px;">
-                            <span>📸</span> <span>TAKE STUDIO PHOTO & REMOVE BG</span>
+                        <button class="bg-mode-btn btn-capture-studio" id="btnStudioCapture">
+                            <span>📸</span> <span>Take Photo & Remove BG</span>
                         </button>
                     </div>
                 </div>
 
-                <!-- Adjustments & Hardware Sliders -->
+                <!-- Bottom Control Sheets -->
                 <div class="adjustments-grid">
                     <!-- Audio Studio Card -->
                     <div class="card">
                         <div class="card-title">
-                            <span>AUDIO STUDIO & RELAY</span>
-                            <span style="font-size: 10px; color: var(--green);" id="txtMicLevel">-60 dB</span>
+                            <span>Audio Studio & Voice Typing</span>
+                            <span style="font-size: 12px; color: var(--uber-green); font-weight: 700; font-variant-numeric: tabular-nums;" id="txtMicLevel">-60 dB</span>
                         </div>
-                        
-                        <!-- VU Meter -->
+
                         <div class="vu-meter-bg">
                             <div class="vu-meter-bar" id="vuMeterBar"></div>
                         </div>
 
                         <div class="slider-group">
-                            <label for="sliderGain">PHONE MIC GAIN: <span id="valGain">1.0x</span></label>
+                            <label for="sliderGain">Phone Mic Gain <span id="valGain">1.0x</span></label>
                             <input type="range" id="sliderGain" min="0.2" max="3.0" step="0.1" value="1.0">
                         </div>
 
                         <div class="slider-group">
-                            <label for="sliderSpeakerVol">PHONE SPEAKER VOLUME: <span id="valSpeakerVol">85%</span></label>
+                            <label for="sliderSpeakerVol">Phone Speaker Volume <span id="valSpeakerVol">85%</span></label>
                             <input type="range" id="sliderSpeakerVol" min="0" max="1" step="0.05" value="0.85">
                         </div>
 
-                        <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11px; font-family: var(--font-mono); margin: 2px 0 6px 0;">
-                            <span style="color: var(--text-secondary);">DETECTED OUTPUT:</span>
-                            <span id="txtAudioOutputDevice" style="color: var(--cyan); font-weight: 600;">🔊 Phone Speaker</span>
+                        <div style="display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--text-secondary);">
+                            <span>Phone Output Route</span>
+                            <span id="txtAudioOutputDevice" style="color: var(--text-primary); font-weight: 600;">Phone Speaker</span>
                         </div>
 
-                        <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px;">
-                            <button class="hud-btn" style="justify-content: center;" id="btnAutoAudio">🎧 Auto</button>
-                            <button class="hud-btn" style="justify-content: center;" id="btnLoudspeaker">🔊 Speaker</button>
-                            <button class="hud-btn" style="justify-content: center;" id="btnEarpiece">👂 Ear</button>
+                        <div class="segment-row">
+                            <button class="hud-btn" id="btnAutoAudio">Auto</button>
+                            <button class="hud-btn" id="btnLoudspeaker">Speaker</button>
+                            <button class="hud-btn" id="btnEarpiece">Earpiece</button>
                         </div>
 
-                        <button class="hud-btn" style="width: 100%; justify-content: center; margin-top: 4px; border-color: var(--cyan); color: var(--cyan);" id="btnStartAudioRelay">
-                            <span>📡</span> <span id="lblAudioRelayBtn">Start PC ➔ Phone Speaker Relay</span>
+                        <button class="hud-btn hud-btn-primary" style="width: 100%; justify-content: center;" id="btnStartAudioRelay">
+                            <span id="lblAudioRelayBtn">Start PC ➔ Phone Speaker Relay</span>
                         </button>
-                        <button class="hud-btn" style="width: 100%; justify-content: center; margin-top: 6px; border-color: #00e5ff; color: #00e5ff;" id="btnQuickSetupMic">
+                        <button class="hud-btn" style="width: 100%; justify-content: center;" id="btnQuickSetupMic">
                             <span>🎙️</span> <span id="lblQuickSetupMic">Setup Phone Mic for Win+H (Default PC Mic)</span>
                         </button>
                     </div>
 
-                    <!-- Camera Optics Card -->
+                    <!-- Optics & Effects Card -->
                     <div class="card">
                         <div class="card-title">
-                            <span>CAMERA OPTICS & FILTERS</span>
-                            <span style="font-size: 10px; color: var(--cyan);">HARDWARE</span>
+                            <span>Camera Optics & Visual Effects</span>
+                            <span style="font-size: 11px; color: var(--uber-blue); font-weight: 700;">Hardware</span>
                         </div>
 
                         <div class="slider-group">
-                            <label for="sliderZoom">OPTICAL ZOOM: <span id="valZoom">1.0x</span></label>
+                            <label for="sliderZoom">Optical Zoom <span id="valZoom">1.0x</span></label>
                             <input type="range" id="sliderZoom" min="1" max="8" step="0.5" value="1">
                         </div>
 
                         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px;">
-                            <button class="hud-btn" style="justify-content: center;" onclick="sendControl('filter', 'NONE')">Raw Sensor</button>
-                            <button class="hud-btn" style="justify-content: center;" onclick="sendControl('filter', 'CYBER_HUD')">🎯 Cyber HUD</button>
-                            <button class="hud-btn" style="justify-content: center;" onclick="sendControl('filter', 'MATRIX_RAIN')">Matrix Rain</button>
-                            <button class="hud-btn" style="justify-content: center;" onclick="sendControl('filter', 'NIGHT_VISION')">Night Vision</button>
+                            <button class="hud-btn" style="justify-content: center; border-radius: 12px; padding: 11px;" onclick="sendControl('filter', 'NONE')">Natural Feed</button>
+                            <button class="hud-btn" style="justify-content: center; border-radius: 12px; padding: 11px;" onclick="sendControl('filter', 'STUDIO_WARM')">Studio Glow</button>
+                            <button class="hud-btn" style="justify-content: center; border-radius: 12px; padding: 11px;" onclick="sendControl('filter', 'CYBER_HUD')">HUD Overlay</button>
+                            <button class="hud-btn" style="justify-content: center; border-radius: 12px; padding: 11px;" onclick="sendControl('filter', 'NIGHT_VISION')">Night Boost</button>
                         </div>
                     </div>
                 </div>
 
-                <!-- Telemetry Strip -->
+                <!-- Live Metrics Strip -->
                 <div class="telemetry-strip">
-                    <div class="telemetry-item">FPS: <span class="telemetry-val" id="telFps">30.0</span></div>
-                    <div class="telemetry-item">BITRATE: <span class="telemetry-val" id="telBitrate">1850 kbps</span></div>
-                    <div class="telemetry-item">LATENCY: <span class="telemetry-val" id="telLatency">~18ms</span></div>
-                    <div class="telemetry-item">CLIENTS: <span class="telemetry-val" id="telClients">1 PC</span></div>
-                    <div class="telemetry-item">BATTERY: <span class="telemetry-val" id="telBattery">95%</span></div>
+                    <div class="telemetry-item">Frame Rate <span class="telemetry-val" id="telFps">30.0</span></div>
+                    <div class="telemetry-item">Bitrate <span class="telemetry-val" id="telBitrate">1850 kbps</span></div>
+                    <div class="telemetry-item">Latency <span class="telemetry-val" id="telLatency">~18ms</span></div>
+                    <div class="telemetry-item">Connected <span class="telemetry-val" id="telClients">0 PCs</span></div>
+                    <div class="telemetry-item">Phone Battery <span class="telemetry-val" id="telBattery">95%</span></div>
                 </div>
             </div>
 
-            <!-- View 2: Desktop Driver Setup -->
+            <!-- View 2: PC Drivers & Microphone Setup -->
             <div id="viewDrivers" class="view-panel" style="display: none; flex-direction: column; gap: 16px;">
                 <div class="card">
                     <div class="card-title">
-                        <span>NATIVE DESKTOP VIRTUAL HARDWARE SUITE</span>
-                        <span style="font-size: 10px; color: var(--green);">DASMO CAMERA // DASMO MIC // DASMO SPEAKER</span>
+                        <span>Windows Virtual Hardware Drivers</span>
+                        <span style="font-size: 11px; color: var(--uber-green); font-weight: 700;">DASMO CAMERA · DASMO MIC</span>
                     </div>
-                    <p style="font-size: 12px; color: var(--text-secondary); line-height: 1.6;">
-                        This driver registers clean, branded virtual hardware in Windows: <b>DASMO CAMERA</b>, <b>DASMO MIC</b>, and <b>DASMO SPEAKER</b>. All desktop software (WhatsApp Desktop, Zoom, Microsoft Teams, Google Meet, OBS Studio, Discord) will detect them with clear names.
+                    <p style="font-size: 13px; color: var(--text-secondary); line-height: 1.6;">
+                        Registers native virtual devices so WhatsApp Desktop, Zoom, Teams, Chrome, OBS Studio, and Windows Voice Typing (<b>Win + H</b>) automatically detect your phone camera and microphone.
                     </p>
 
-                    <div style="background: var(--surface-card); border: 1px solid var(--border-color); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px;">
-                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-                            <div>
-                                <b style="font-size: 13px; color: var(--text-primary);">Driver Status:</b>
-                                <div id="envStatusText" style="font-size: 11px; color: var(--cyan); font-family: var(--font-mono);">Checking environment...</div>
-                            </div>
-                            <div style="display: flex; flex-wrap: wrap; gap: 8px;">
-                                <button class="hud-btn" id="btnInstallDeps">📦 Install Dependencies</button>
-                                <button class="hud-btn glow" id="btnInstallCamDriver" style="background: rgba(0, 240, 255, 0.15); border-color: var(--cyan); color: var(--cyan);">🎥 1-Click Register Camera</button>
-                                <button class="hud-btn glow" id="btnConfigureDeviceNames" style="background: rgba(0, 255, 136, 0.15); border-color: var(--green); color: var(--green);">⚡ 1-Click Setup DASMO Hardware</button>
-                            </div>
+                    <div style="background: var(--surface-elevated); border: 1px solid var(--border-color); border-radius: 14px; padding: 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+                        <div>
+                            <div style="font-size: 14px; font-weight: 700;">Camera & Python Engine Status</div>
+                            <div id="envStatusText" style="font-size: 12px; color: var(--uber-blue); margin-top: 3px;">Checking environment...</div>
+                        </div>
+                        <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+                            <button class="hud-btn" id="btnInstallDeps">Install Packages</button>
+                            <button class="hud-btn hud-btn-primary" id="btnInstallCamDriver">Register Camera Driver</button>
+                            <button class="hud-btn" style="background: rgba(6, 193, 103, 0.16); color: var(--uber-green); border-color: rgba(6, 193, 103, 0.35);" id="btnConfigureDeviceNames">Brand All Devices</button>
                         </div>
                     </div>
 
-                    <div class="card-title" style="margin-top: 10px;">
-                        <span>DASMO VIRTUAL MICROPHONE SETUP</span>
-                        <span style="font-size: 10px; color: var(--green);">PHONE MIC & VOICE TYPING (WIN + H)</span>
-                    </div>
-                    <p style="font-size: 12px; color: var(--text-secondary); line-height: 1.6;">
-                        Routes your phone's microphone directly into Windows as <b>DASMO Virtual Microphone</b> for Windows Voice Typing (<code>Win + H</code>), Discord, WhatsApp Desktop, Zoom, and Teams.
-                    </p>
-                    <div style="background: var(--surface-card); border: 1px solid var(--border-color); border-radius: 10px; padding: 14px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                    <div style="background: var(--surface-elevated); border: 1px solid var(--border-color); border-radius: 14px; padding: 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
                         <div>
-                            <b style="font-size: 13px; color: var(--text-primary);">Virtual Microphone Hardware:</b>
-                            <div id="audioDriverStatusText" style="font-size: 11px; color: var(--green); font-family: var(--font-mono);">● DASMO Virtual Microphone Ready</div>
+                            <div style="font-size: 14px; font-weight: 700;">Windows Voice Typing Microphone (Win + H)</div>
+                            <div id="audioDriverStatusText" style="font-size: 12px; color: var(--uber-green); margin-top: 3px;">● Sets "DASMO Virtual Microphone" as Default PC Mic</div>
                         </div>
                         <div style="display: flex; gap: 8px;">
-                            <button class="hud-btn" id="btnInstallAudioDriver" style="border-color: var(--cyan); color: var(--cyan);">🎙️ 1-Click Setup Mic</button>
-                            <button class="hud-btn" id="btnUninstallAudioDriver" style="border-color: #ff4757; color: #ff4757;">🗑️ Clean Uninstall</button>
+                            <button class="hud-btn hud-btn-primary" id="btnInstallAudioDriver">1-Click Setup Mic</button>
+                            <button class="hud-btn" id="btnUninstallAudioDriver" style="color: #ff6b5b; border-color: rgba(225, 25, 0, 0.4);">Uninstall</button>
                         </div>
                     </div>
 
-                    <div class="card-title" style="margin-top: 10px;">HOW TO USE WITH WINDOWS & APPS</div>
-                    <div style="font-size: 12px; color: var(--text-secondary); display: flex; flex-direction: column; gap: 10px; line-height: 1.5;">
-                        <div>1. Press <b>"Start Virtual Cam & Mic"</b> on the dashboard.</div>
-                        <div>2. <b>Windows Voice Typing (Speech to Text):</b> Press <code>Win + H</code> to speak directly into your phone and type anywhere.</div>
-                        <div>3. <b>WhatsApp / Zoom / Discord:</b> In settings, set Microphone to <b>"DASMO Virtual Microphone"</b> and Camera to <b>"DASMO CAMERA"</b>.</div>
-                        <div>4. <b>PC Sound:</b> Your speakers & headphones remain your default output for crystal clear music without any manual switching.</div>
+                    <div style="background: var(--bg-dark); border: 1px solid var(--border-color); border-radius: 14px; padding: 16px; font-size: 13px; color: var(--text-secondary); display: flex; flex-direction: column; gap: 8px; line-height: 1.55;">
+                        <div style="font-weight: 700; color: var(--text-primary); margin-bottom: 2px;">Quick Start Guide</div>
+                        <div>1. Leave <b>DASMO Studio</b> running silently in the Windows tray (starts automatically on boot).</div>
+                        <div>2. Tap <b>Start Camera Stream</b> on your Android phone — it wakes &amp; links automatically in background.</div>
+                        <div>3. Press <b>Win + H</b> anywhere on Windows to dictate text using your phone microphone.</div>
                     </div>
                 </div>
             </div>
 
-            <!-- View 3: Settings & Auto-Start -->
+            <!-- View 3: Preferences & Updates -->
             <div id="viewSettings" class="view-panel" style="display: none; flex-direction: column; gap: 16px;">
                 <div class="card">
-                    <div class="card-title">SYSTEM & AUTO-START PREFERENCES</div>
-                    
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border-color);">
+                    <div class="card-title">System &amp; App Preferences</div>
+
+                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border-color);">
                         <div>
-                            <div style="font-size: 13px; font-weight: 600;">Launch on Windows Boot</div>
-                            <div style="font-size: 11px; color: var(--text-muted);">Start silently in system tray when Windows boots up</div>
+                            <div style="font-size: 14px; font-weight: 600;">Start Silently on Windows Boot</div>
+                            <div style="font-size: 12px; color: var(--text-secondary);">Keep AirLink ready in the tray with zero screen popups</div>
                         </div>
-                        <input type="checkbox" id="chkAutoStart" style="width: 20px; height: 20px; accent-color: var(--cyan);">
+                        <input type="checkbox" id="chkAutoStart" style="width: 20px; height: 20px; accent-color: var(--uber-green); cursor: pointer;">
                     </div>
 
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border-color);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border-color);">
                         <div>
-                            <div style="font-size: 13px; font-weight: 600;">Preferred Stream Quality</div>
-                            <div style="font-size: 11px; color: var(--text-muted);">Target video resolution for phone sensor</div>
+                            <div style="font-size: 14px; font-weight: 600;">Default Stream Quality</div>
+                            <div style="font-size: 12px; color: var(--text-secondary);">Target phone camera resolution &amp; frame rate</div>
                         </div>
-                        <select id="selResolution" style="background: var(--surface-card); border: 1px solid var(--border-color); color: var(--text-primary); padding: 6px 10px; border-radius: 6px; font-family: var(--font-mono);">
-                            <option value="HD_720P">720p HD @ 60 FPS Ultra-Smooth (Recommended)</option>
-                            <option value="FHD_1080P">1080p FHD (Up to 60 FPS)</option>
-                            <option value="SD_480P">480p SD @ 60 FPS (Ultra Power Saver)</option>
-                            <option value="UHD_4K">4K UHD High Detail (30 FPS)</option>
+                        <select id="selResolution" style="background: var(--surface-elevated); border: 1px solid var(--border-color); color: var(--text-primary); padding: 8px 12px; border-radius: 10px; font-family: var(--font-sans); font-weight: 600;">
+                            <option value="HD_720P">720p HD @ 60 FPS (Recommended)</option>
+                            <option value="FHD_1080P">1080p Full HD (60 FPS)</option>
+                            <option value="SD_480P">480p Fast Saver (60 FPS)</option>
+                            <option value="UHD_4K">4K Ultra HD (30 FPS)</option>
                         </select>
                     </div>
 
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border-color);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border-color);">
                         <div>
-                            <div style="font-size: 13px; font-weight: 600;">Zero-USB Wireless Network Mode</div>
-                            <div style="font-size: 11px; color: var(--text-muted);">Connect exclusively over Wi-Fi / Local Area Network</div>
+                            <div style="font-size: 14px; font-weight: 600;">Connection Mode</div>
+                            <div style="font-size: 12px; color: var(--text-secondary);">Direct Zero-USB Local Wi-Fi / LAN Bridge</div>
                         </div>
-                        <span style="color: var(--green); font-family: var(--font-mono); font-size: 11px; font-weight: 700;">100% AIR LINK</span>
+                        <span style="color: var(--uber-green); font-size: 12px; font-weight: 700; background: rgba(6,193,103,0.14); padding: 4px 10px; border-radius: 99px;">Wireless Active</span>
                     </div>
 
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 0;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 0;">
                         <div>
-                            <div style="font-size: 13px; font-weight: 600;">Software Version & Updates</div>
-                            <div id="desktopVersionText" style="font-size: 11px; color: var(--text-muted);">Current: v1.4.9 (Latest)</div>
+                            <div style="font-size: 14px; font-weight: 600;">Software Version</div>
+                            <div id="desktopVersionText" style="font-size: 12px; color: var(--text-secondary);">Current: v1.7.0 (Latest)</div>
                         </div>
-                        <button class="hud-btn" id="btnCheckDesktopUpdates">🔄 Check for Updates</button>
+                        <button class="hud-btn hud-btn-primary" id="btnCheckDesktopUpdates">Check for Updates</button>
                     </div>
                 </div>
             </div>
@@ -339,128 +334,109 @@
     <div class="modal-overlay" id="manualConnectModal">
         <div class="modal-box">
             <div style="display: flex; justify-content: space-between; align-items: center;">
-                <div style="font-family: var(--font-cyber); font-size: 13px; color: var(--cyan); font-weight: 700;">MANUAL PHONE CONNECTION</div>
-                <button class="hud-btn" id="btnCloseModal">✕</button>
+                <div style="font-size: 16px; font-weight: 700;">Pair Phone via IP</div>
+                <button class="hud-btn" id="btnCloseModal" style="padding: 4px 10px;">✕</button>
             </div>
-            <p style="font-size: 12px; color: var(--text-secondary); margin: 6px 0;">Enter the IP address displayed on your phone:</p>
+            <p style="font-size: 13px; color: var(--text-secondary);">Enter the IP address shown at the top of the DASMO Android app:</p>
             <div style="display: flex; gap: 8px;">
-                <input type="text" id="inputManualIp" placeholder="e.g. 192.168.1.50 or 192.168.43.1" style="flex: 3; background: var(--surface-card); border: 1px solid var(--cyan); color: var(--text-primary); padding: 10px 14px; border-radius: 8px; font-family: var(--font-mono); font-size: 14px;">
-                <input type="number" id="inputManualPort" value="8080" placeholder="8080" style="flex: 1; background: var(--surface-card); border: 1px solid var(--cyan); color: var(--text-primary); padding: 10px 14px; border-radius: 8px; font-family: var(--font-mono); font-size: 14px;">
+                <input type="text" id="inputManualIp" placeholder="e.g. 192.168.1.50" style="flex: 3; background: var(--surface-elevated); border: 1px solid var(--border-color); color: var(--text-primary); padding: 12px 14px; border-radius: 12px; font-family: var(--font-mono); font-size: 14px;">
+                <input type="number" id="inputManualPort" value="8080" placeholder="8080" style="flex: 1; background: var(--surface-elevated); border: 1px solid var(--border-color); color: var(--text-primary); padding: 12px 14px; border-radius: 12px; font-family: var(--font-mono); font-size: 14px;">
             </div>
-            <div id="manualStatusText" style="font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); min-height: 18px; margin: 4px 0;"></div>
+            <div id="manualStatusText" style="font-size: 12px; color: var(--text-muted); min-height: 18px;"></div>
             <div style="display: flex; gap: 10px; justify-content: flex-end;">
                 <button class="hud-btn" id="btnCancelManual">Cancel</button>
-                <button class="hud-btn" style="background: var(--cyan); color: #000;" id="btnSubmitManual">Connect & Verify</button>
+                <button class="hud-btn hud-btn-primary" id="btnSubmitManual">Connect Now</button>
             </div>
         </div>
     </div>
 
-    <!-- Software Update Modal -->
+    <!-- Desktop Software Update Modal -->
     <div class="modal-overlay" id="desktopUpdateModal">
         <div class="modal-box">
             <div style="display: flex; justify-content: space-between; align-items: center;">
-                <div style="font-family: var(--font-cyber); font-size: 13px; color: var(--cyan); font-weight: 700;">CYBER UPDATE // OTA</div>
-                <button class="hud-btn" id="btnCloseUpdateModal">✕</button>
+                <div style="font-size: 16px; font-weight: 700;">Desktop Software Update</div>
+                <button class="hud-btn" id="btnCloseUpdateModal" style="padding: 4px 10px;">✕</button>
             </div>
-            <div style="display: flex; justify-content: space-between; align-items: center; background: var(--surface-card); padding: 10px 12px; border-radius: 8px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; background: var(--surface-elevated); padding: 12px 14px; border-radius: 12px;">
                 <div>
-                    <div id="modalCurrentVer" style="font-size: 10px; color: var(--text-muted); font-family: var(--font-mono);">CURRENT: v1.4.9</div>
-                    <div id="modalLatestVer" style="font-size: 13px; color: var(--green); font-family: var(--font-mono); font-weight: 700;">LATEST: v1.0.1</div>
+                    <div id="modalCurrentVer" style="font-size: 11px; color: var(--text-secondary);">Current: v1.7.0</div>
+                    <div id="modalLatestVer" style="font-size: 14px; color: var(--uber-green); font-weight: 700;">Latest: v1.7.0</div>
                 </div>
-                <span style="background: rgba(0, 230, 118, 0.2); color: var(--green); font-size: 9px; padding: 3px 6px; border-radius: 4px; font-family: var(--font-mono); font-weight: 700;">NEW RELEASE</span>
+                <span style="background: rgba(6, 193, 103, 0.18); color: var(--uber-green); font-size: 11px; padding: 4px 10px; border-radius: 99px; font-weight: 700;">Update Ready</span>
             </div>
-            <div id="modalReleaseTitle" style="font-size: 12px; font-weight: 700; color: var(--text-primary);">DASMO Cyber Capture Update</div>
-            <div id="modalReleaseNotes" style="font-size: 11px; color: var(--text-secondary); line-height: 1.5; max-height: 100px; overflow-y: auto; background: rgba(0,0,0,0.5); padding: 10px; border-radius: 6px; font-family: var(--font-mono); white-space: pre-wrap;">• New features & performance enhancements</div>
+            <div id="modalReleaseTitle" style="font-size: 13.5px; font-weight: 700;">DASMO Studio Update</div>
+            <div id="modalReleaseNotes" style="font-size: 12px; color: var(--text-secondary); line-height: 1.55; max-height: 120px; overflow-y: auto; background: var(--bg-dark); padding: 12px; border-radius: 10px; white-space: pre-wrap;">• Bug fixes and performance improvements</div>
             <div style="display: flex; gap: 10px; justify-content: flex-end;">
                 <button class="hud-btn" id="btnRemindLater">Later</button>
-                <button class="hud-btn" style="background: var(--cyan); color: #000;" id="btnDownloadMsi">📥 Download .MSI Installer</button>
+                <button class="hud-btn hud-btn-primary" id="btnDownloadMsi">Download Installer (.MSI)</button>
             </div>
         </div>
     </div>
 
-    <!-- Studio AI Capture & Matting Result Modal -->
+    <!-- Studio AI Capture & Background Removal Modal -->
     <div id="studioCaptureModal" class="modal-backdrop" style="display: none;">
         <div class="modal-card studio-modal-card">
             <div class="studio-modal-header">
-                <div style="display: flex; align-items: center; gap: 10px;">
-                    <span style="font-size: 20px;">🎯</span>
+                <div style="display: flex; align-items: center; gap: 12px;">
+                    <div class="spotlight-badge" style="width: 34px; height: 34px; font-size: 16px;">✨</div>
                     <div>
-                        <div style="font-weight: 800; font-size: 13px; color: #fff; letter-spacing: 0.5px;">STUDIO AI PHOTO CAPTURE & BG REMOVAL</div>
-                        <div style="font-size: 10px; color: var(--cyan); font-family: var(--font-mono);" id="studioModalStatus">DEEP AI MATTING ENGINE</div>
+                        <div style="font-weight: 700; font-size: 15px; color: #fff;">Studio AI Portrait Editor</div>
+                        <div style="font-size: 12px; color: var(--uber-green); font-weight: 600;" id="studioModalStatus">Deep Portrait Matting</div>
                     </div>
                 </div>
-                <button class="hud-btn" id="btnCloseStudioModal" style="padding: 4px 10px; font-size: 14px;">✕</button>
+                <button class="hud-btn" id="btnCloseStudioModal" style="padding: 6px 12px;">✕</button>
             </div>
 
-            <!-- Main Content Area: Preview + Controls -->
             <div class="studio-modal-body">
                 <div class="studio-preview-container">
                     <div id="studioLoadingOverlay" class="studio-loading-overlay" style="display: none;">
                         <div class="studio-spinner"></div>
-                        <div style="margin-top: 14px; font-weight: 700; color: #00e5ff; font-size: 13px;">AI Studio Matting In Progress...</div>
-                        <div style="font-size: 11px; color: var(--text-secondary); margin-top: 4px;">Removing background with deep neural portrait model</div>
+                        <div style="margin-top: 14px; font-weight: 700; color: #fff; font-size: 14px;">Removing Background...</div>
+                        <div style="font-size: 12px; color: var(--text-secondary); margin-top: 4px;">Preparing crisp studio cutout (~1.2s)</div>
                     </div>
                     <canvas id="studioResultCanvas" width="640" height="480"></canvas>
                 </div>
 
-                <!-- Right Side Control Panel -->
                 <div class="studio-controls-sidebar">
-                    <div class="sidebar-section-title">CHOOSE BACKGROUND COLOUR</div>
+                    <div class="sidebar-section-title">Backdrop Color</div>
                     <div class="studio-bg-options">
-                        <button class="studio-color-pill active" data-color="#ffffff" style="background: #ffffff; color: #000; font-weight: 700;">
-                            ⚪ Pure White (SSC / Govt)
-                        </button>
-                        <button class="studio-color-pill" data-color="#1e88e5" style="background: #1e88e5; color: #fff; font-weight: 600;">
-                            🔵 Passport Blue
-                        </button>
-                        <button class="studio-color-pill" data-color="#e53935" style="background: #e53935; color: #fff; font-weight: 600;">
-                            🔴 Light Red
-                        </button>
-                        <button class="studio-color-pill" data-color="transparent" style="background: rgba(255,255,255,0.08); color: var(--cyan); border: 1px dashed var(--cyan); font-weight: 600;">
-                            ⬛ Transparent PNG
-                        </button>
-                        <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
-                            <input type="color" id="studioCustomColorInput" value="#00e5ff" style="width: 28px; height: 28px; border: none; border-radius: 4px; cursor: pointer; background: transparent;">
-                            <span style="font-size: 10px; font-family: var(--font-mono); color: var(--text-primary);" id="studioCustomHex">#00E5FF</span>
-                            <button class="hud-btn" id="btnApplyStudioCustomColor" style="flex: 1; justify-content: center; font-size: 11px; padding: 4px 8px;">
-                                🎨 Custom
-                            </button>
+                        <button class="studio-color-pill active" data-color="#ffffff" style="background: #ffffff; color: #000;">Pure White (SSC / Govt)</button>
+                        <button class="studio-color-pill" data-color="#1e88e5" style="background: #1e88e5; color: #fff;">Passport Blue</button>
+                        <button class="studio-color-pill" data-color="#e53935" style="background: #e53935; color: #fff;">Visa Red</button>
+                        <button class="studio-color-pill" data-color="transparent" style="background: var(--surface-elevated); color: #fff; border: 1px dashed var(--border-strong);">Transparent PNG</button>
+                        <div style="display: flex; align-items: center; gap: 8px; margin-top: 4px;">
+                            <input type="color" id="studioCustomColorInput" value="#276ef1" style="width: 28px; height: 28px; border: none; border-radius: 50%; cursor: pointer; background: transparent;">
+                            <span style="font-size: 11px; font-weight: 600; color: var(--text-secondary);" id="studioCustomHex">#276EF1</span>
+                            <button class="hud-btn" id="btnApplyStudioCustomColor" style="flex: 1; justify-content: center; font-size: 12px;">Custom Color</button>
                         </div>
                     </div>
 
-                    <div class="sidebar-section-title" style="margin-top: 14px;">AI MODEL SELECTION</div>
-                    <select id="selectStudioModel" class="hud-select" style="width: 100%; padding: 6px; background: rgba(8,12,20,0.8); color: #fff; border: 1px solid var(--border); border-radius: 6px; font-size: 11px;">
-                        <option value="u2netp" selected>⚡ Fast AI Portrait (Instant ~1.5s) - Recommended</option>
-                        <option value="silueta">🚀 Fast Light (Silueta)</option>
-                        <option value="isnet-general-use">🔬 Deep Studio AI (IS-Net 1024px - Slower)</option>
-                        <option value="birefnet-portrait">👤 BiRefNet Portrait Master</option>
+                    <div class="sidebar-section-title" style="margin-top: 10px;">AI Engine Quality</div>
+                    <select id="selectStudioModel" style="width: 100%; padding: 9px 10px; background: var(--surface-elevated); color: #fff; border: 1px solid var(--border-color); border-radius: 10px; font-size: 12px; font-family: var(--font-sans); font-weight: 600;">
+                        <option value="u2netp" selected>Fast Studio Portrait (~1.2s) · Recommended</option>
+                        <option value="silueta">Ultra-Light (Silueta)</option>
+                        <option value="isnet-general-use">Deep Detail (IS-Net High-Res)</option>
+                        <option value="birefnet-portrait">BiRefNet Portrait Master</option>
                     </select>
 
-                    <div class="sidebar-section-title" style="margin-top: 14px;">PORTAL & EXPORT ACTIONS</div>
+                    <div class="sidebar-section-title" style="margin-top: 10px;">Share &amp; Export</div>
                     <div style="display: flex; flex-direction: column; gap: 8px;">
-                        <div id="studioVirtualCamBanner" style="display: flex; align-items: center; justify-content: space-between; background: rgba(0, 230, 118, 0.12); border: 1px solid rgba(0, 230, 118, 0.4); border-radius: 6px; padding: 6px 10px; font-size: 10px; font-family: var(--font-mono); color: var(--green);">
-                            <span>📡 DASMO CAMERA: STREAMING THIS PHOTO</span>
-                            <button class="hud-btn" id="btnResumeLiveCam" style="padding: 2px 8px; font-size: 10px; border-color: var(--cyan); color: var(--cyan);">▶ Unfreeze</button>
+                        <div id="studioVirtualCamBanner" style="display: flex; align-items: center; justify-content: space-between; background: rgba(6, 193, 103, 0.14); border: 1px solid rgba(6, 193, 103, 0.35); border-radius: 10px; padding: 8px 10px; font-size: 11px; font-weight: 600; color: var(--uber-green);">
+                            <span>Streaming to Virtual Cam</span>
+                            <button class="hud-btn" id="btnResumeLiveCam" style="padding: 4px 10px; font-size: 11px;">Unfreeze</button>
                         </div>
 
-                        <button class="hud-btn btn-action-copy" id="btnCopyStudioImage" style="justify-content: center; background: linear-gradient(135deg, #00e5ff 0%, #00b0ff 100%); color: #000; font-weight: 800; padding: 10px 14px; font-size: 12px; box-shadow: 0 0 12px rgba(0, 229, 255, 0.4);">
-                            📋 Copy Image (Ready to Paste)
+                        <button class="hud-btn" id="btnCopyStudioImage" style="justify-content: center; background: var(--uber-green); color: #041d10; font-weight: 700; padding: 11px 14px; font-size: 13px; border: none;">
+                            Copy Photo to Clipboard
                         </button>
-                        <div style="font-size: 10px; color: var(--text-secondary); text-align: center; line-height: 1.3;">
-                            Use Ctrl+V to paste directly into web portal / WhatsApp
-                        </div>
-                        
-                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 2px;">
-                            <button class="hud-btn" id="btnSaveStudioJpg" style="justify-content: center; font-size: 11px;">
-                                💾 Save JPG
-                            </button>
-                            <button class="hud-btn" id="btnSaveStudioPng" style="justify-content: center; font-size: 11px;">
-                                💾 Save PNG
-                            </button>
+
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                            <button class="hud-btn" id="btnSaveStudioJpg" style="justify-content: center;">Save JPG</button>
+                            <button class="hud-btn" id="btnSaveStudioPng" style="justify-content: center;">Save PNG</button>
                         </div>
 
-                        <button class="hud-btn" id="btnRetakeStudioPhoto" style="justify-content: center; margin-top: 6px; border-color: var(--amber); color: var(--amber); font-size: 11px;">
-                            🔄 Retake Snapshot
+                        <button class="hud-btn" id="btnRetakeStudioPhoto" style="justify-content: center; margin-top: 4px; color: var(--swiggy-orange);">
+                            Retake Photo
                         </button>
                     </div>
                 </div>

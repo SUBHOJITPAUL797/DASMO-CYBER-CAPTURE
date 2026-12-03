@@ -219,6 +219,18 @@ try {
     }
 } catch {}
 
+# 7B. ENSURE WINDOWS FIREWALL ALLOWS AIRLINK WAKE & STREAMING ON ALL PROFILES
+try {
+    $ruleUdp = Get-NetFirewallRule -DisplayName "DASMO AirLink Wake UDP 8089" -ErrorAction SilentlyContinue
+    if (-not $ruleUdp) {
+        New-NetFirewallRule -DisplayName "DASMO AirLink Wake UDP 8089" -Direction Inbound -Protocol UDP -LocalPort 8089 -Action Allow -Profile Any -ErrorAction SilentlyContinue | Out-Null
+    }
+    $ruleTcp = Get-NetFirewallRule -DisplayName "DASMO AirLink Wake TCP 8089" -ErrorAction SilentlyContinue
+    if (-not $ruleTcp) {
+        New-NetFirewallRule -DisplayName "DASMO AirLink Wake TCP 8089" -Direction Inbound -Protocol TCP -LocalPort 8089 -Action Allow -Profile Any -ErrorAction SilentlyContinue | Out-Null
+    }
+} catch {}
+
 # 8. RESTART WINDOWS AUDIO SERVICE
 Restart-Service AudioSrv -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1

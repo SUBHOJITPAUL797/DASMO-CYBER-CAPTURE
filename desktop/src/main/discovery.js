@@ -1,19 +1,45 @@
 const http = require('http');
 const os = require('os');
+const fs = require('fs');
+const path = require('path');
 const EventEmitter = require('events');
 
 class NetworkDiscoveryEngine extends EventEmitter {
-    constructor() {
+    constructor(cacheDir = null) {
         super();
         this.discoveredDevices = new Map();
         this.isScanning = false;
         this.scanInterval = null;
         this.bonjour = null;
         this.isConnected = false;
+        this.cacheFile = cacheDir ? path.join(cacheDir, 'last_phone.json') : null;
+        this.hostName = os.hostname() || 'DASMO-PC';
     }
 
     setIsConnected(connected) {
         this.isConnected = !!connected;
+    }
+
+    saveLastKnownPhone(ip, port, name) {
+        if (!this.cacheFile || !ip) return;
+        try {
+            fs.writeFileSync(this.cacheFile, JSON.stringify({
+                ip,
+                port: port || 8080,
+                name: name || `DASMO Phone (${ip})`,
+                savedAt: Date.now()
+            }));
+        } catch (_) {}
+    }
+
+    getLastKnownPhone() {
+        if (!this.cacheFile || !fs.existsSync(this.cacheFile)) return null;
+        try {
+            const raw = fs.readFileSync(this.cacheFile, 'utf-8');
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.ip) return parsed;
+        } catch (_) {}
+        return null;
     }
 
     startDiscovery() {
@@ -25,22 +51,24 @@ class NetworkDiscoveryEngine extends EventEmitter {
             this.bonjour.find({ type: 'dasmo-cyber-capture' }, (service) => {
                 const ip = service.addresses && service.addresses.find(a => a.includes('.') && !a.startsWith('127.')) || service.host;
                 const port = service.port || 8080;
-                this.probeAndRegisterDevice(ip, port, service.name || 'DASMO-PHONE');
+                if (ip) {
+                    this.probeIp(ip, port);
+                }
             });
         } catch (e) {
             console.log('[Discovery] mDNS module initialization notice:', e.message);
         }
 
-        // 2. Initial Fast Subnet Scan
+        // 2. Fast probe of last known phone IP first, then subnet scan
         this.scanLocalSubnet();
 
-        // 3. Periodic background scan (every 15 seconds when idle, skipped when connected)
+        // 3. Periodic background scan (every 8s when idle, skipped when actively connected)
         if (!this.scanInterval) {
             this.scanInterval = setInterval(() => {
                 if (!this.isConnected) {
                     this.scanLocalSubnet();
                 }
-            }, 15000);
+            }, 8000);
         }
     }
 
@@ -57,10 +85,14 @@ class NetworkDiscoveryEngine extends EventEmitter {
 
     getLocalSubnets() {
         const subnets = [];
+        const virtualFilter = /vethernet|vmware|virtualbox|vbox|wsl|hyper-v|loopback|tailscale|zerotier/i;
         const interfaces = os.networkInterfaces();
+
         for (const name of Object.keys(interfaces)) {
+            if (virtualFilter.test(name)) continue;
             for (const iface of interfaces[name]) {
                 if (iface.family === 'IPv4' && !iface.internal) {
+                    if (iface.address.startsWith('169.254.')) continue; // skip link-local APIPA
                     const parts = iface.address.split('.');
                     if (parts.length === 4) {
                         subnets.push({
@@ -79,6 +111,13 @@ class NetworkDiscoveryEngine extends EventEmitter {
         this.isScanning = true;
 
         try {
+            // 1. Instant probe of last connected phone before scanning 254 IPs
+            const cached = this.getLastKnownPhone();
+            if (cached && cached.ip && !this.isConnected) {
+                await this.probeIp(cached.ip, cached.port || 8080);
+                if (this.isConnected) return;
+            }
+
             const subnets = this.getLocalSubnets();
             const allTargets = [];
 
@@ -91,10 +130,10 @@ class NetworkDiscoveryEngine extends EventEmitter {
                 }
             }
 
-            // Industrial Batching: Probe in chunks of 20 concurrent sockets to prevent Wi-Fi jitter
-            const batchSize = 20;
+            // Batch 24 concurrent lightweight HTTP probes
+            const batchSize = 24;
             for (let i = 0; i < allTargets.length; i += batchSize) {
-                if (this.isConnected) break; // Abort scan immediately if device connected mid-scan
+                if (this.isConnected) break;
                 const batch = allTargets.slice(i, i + batchSize);
                 await Promise.allSettled(batch.map(ip => this.probeIp(ip, 8080)));
             }
@@ -108,8 +147,11 @@ class NetworkDiscoveryEngine extends EventEmitter {
             const req = http.get({
                 host: ip,
                 port: port,
-                path: '/status.json',
-                timeout: 1200
+                path: `/status.json?pc_name=${encodeURIComponent(this.hostName)}&_t=${Date.now()}`,
+                headers: {
+                    'X-Dasmo-Host': this.hostName
+                },
+                timeout: 1100
             }, (res) => {
                 if (res.statusCode === 200) {
                     let rawData = '';
@@ -118,21 +160,24 @@ class NetworkDiscoveryEngine extends EventEmitter {
                         try {
                             const json = JSON.parse(rawData);
                             if (json.app && (json.app.includes('DASMO') || json.app.includes('AirLink') || json.app.includes('CYBER'))) {
-                                this.probeAndRegisterDevice(ip, port, json.app, json);
+                                const friendlyName = json.device_name || json.model || json.app;
+                                const dev = this.probeAndRegisterDevice(ip, port, friendlyName, json);
+                                resolve(dev);
+                                return;
                             }
                         } catch (_) {}
-                        resolve();
+                        resolve(null);
                     });
                 } else {
                     res.resume();
-                    resolve();
+                    resolve(null);
                 }
             });
 
-            req.on('error', () => resolve());
+            req.on('error', () => resolve(null));
             req.on('timeout', () => {
                 req.destroy();
-                resolve();
+                resolve(null);
             });
         });
     }
@@ -142,11 +187,13 @@ class NetworkDiscoveryEngine extends EventEmitter {
         const existing = this.discoveredDevices.get(id);
         const now = Date.now();
 
+        const resolvedName = (statusData && statusData.device_name) || deviceName || (existing ? existing.name : 'DASMO Phone');
+
         const device = {
             id: id,
             ip: ip,
             port: port,
-            name: deviceName || (existing ? existing.name : 'DASMO Phone'),
+            name: resolvedName,
             lastSeen: now,
             status: statusData || (existing ? existing.status : {}),
             streamUrl: `http://${ip}:${port}/video_feed`,
@@ -158,13 +205,14 @@ class NetworkDiscoveryEngine extends EventEmitter {
 
         this.discoveredDevices.set(id, device);
         this.emit('device_discovered', device);
+        return device;
     }
 
     getDevices() {
         const now = Date.now();
         const active = [];
         for (const [id, dev] of this.discoveredDevices.entries()) {
-            if (now - dev.lastSeen < 20000) { // Considered active if seen in last 20s
+            if (now - dev.lastSeen < 25000) {
                 active.push(dev);
             } else {
                 this.discoveredDevices.delete(id);

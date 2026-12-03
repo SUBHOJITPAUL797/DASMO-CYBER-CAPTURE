@@ -85,6 +85,7 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
     private var sessionStartTime = 0L
 
     init {
+        deduplicatePairedDevices()
         updateNetworkInfo()
         generatePairingQrCode()
         checkAppUpdates()
@@ -245,28 +246,74 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
                     put("resolution", cfg.resolution.label)
                 }
             },
-            onClientConnected = { clientIp ->
-                registerConnectingClient(clientIp)
+            onClientConnected = { clientIp, pcName ->
+                registerConnectingClient(clientIp, pcName)
             }
         ).apply {
             start(viewModelScope)
         }
     }
 
-    private fun registerConnectingClient(clientIp: String) {
+    private fun normalizeIp(ip: String): String {
+        val clean = ip.trim().let {
+            if (it.startsWith("::ffff:", ignoreCase = true)) it.substring(7) else it
+        }
+        val zoneIdx = clean.indexOf('%')
+        return if (zoneIdx > 0) clean.substring(0, zoneIdx) else clean
+    }
+
+    private fun deduplicatePairedDevices() {
         viewModelScope.launch(Dispatchers.IO) {
-            val existing = db.pairedDeviceDao().getAllDevicesDirect().find { it.ipAddress == clientIp }
-            if (existing == null) {
+            try {
+                val all = db.pairedDeviceDao().getAllDevicesDirect()
+                if (all.size <= 1) return@launch
+                val seenIps = HashSet<String>()
+                for (dev in all) {
+                    val normIp = normalizeIp(dev.ipAddress)
+                    if (normIp.isBlank() || normIp == "127.0.0.1" || normIp == "0.0.0.0" || !seenIps.add(normIp)) {
+                        db.pairedDeviceDao().deleteDevice(dev)
+                    } else if (normIp != dev.ipAddress) {
+                        db.pairedDeviceDao().updateDevice(dev.copy(ipAddress = normIp))
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun registerConnectingClient(clientIp: String, pcName: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val normalizedIp = normalizeIp(clientIp)
+            if (normalizedIp.isBlank() || normalizedIp == "127.0.0.1" || normalizedIp == "0.0.0.0") return@launch
+
+            val cleanHost = pcName?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("127.") }
+            val allDevices = db.pairedDeviceDao().getAllDevicesDirect()
+            val matching = allDevices.filter {
+                normalizeIp(it.ipAddress) == normalizedIp ||
+                    (cleanHost != null && it.name.equals(cleanHost, ignoreCase = true))
+            }
+
+            if (matching.isEmpty()) {
                 val device = PairedDevice(
                     id = UUID.randomUUID().toString(),
-                    name = "PC ($clientIp)",
-                    ipAddress = clientIp,
+                    name = cleanHost ?: "Desktop ($normalizedIp)",
+                    ipAddress = normalizedIp,
                     port = 8089,
                     lastConnectedAt = System.currentTimeMillis()
                 )
                 db.pairedDeviceDao().insertDevice(device)
             } else {
-                db.pairedDeviceDao().updateDevice(existing.copy(lastConnectedAt = System.currentTimeMillis()))
+                val primary = matching.first()
+                val resolvedName = cleanHost ?: if (primary.name.startsWith("PC (")) "Desktop ($normalizedIp)" else primary.name
+                db.pairedDeviceDao().updateDevice(
+                    primary.copy(
+                        name = resolvedName,
+                        ipAddress = normalizedIp,
+                        lastConnectedAt = System.currentTimeMillis()
+                    )
+                )
+                for (i in 1 until matching.size) {
+                    db.pairedDeviceDao().deleteDevice(matching[i])
+                }
             }
         }
     }
@@ -373,6 +420,12 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
                     audioOutputDevice = audioEngine.connectedAudioDeviceName.value,
                     hasHeadphones = audioEngine.isHeadphoneConnected.value
                 )
+
+                // If stream is active but PC companion hasn't connected yet, silently pulse wake every 4s
+                if (clients == 0 && uptime > 0 && uptime % 4L == 0L) {
+                    val knownIps = db.pairedDeviceDao().getAllDevicesDirect().map { it.ipAddress }.filter { it.isNotBlank() }
+                    wakeClient.sendWakeSignal(knownIps, _config.value.serverPort, viewModelScope)
+                }
 
                 delay(1000)
             }

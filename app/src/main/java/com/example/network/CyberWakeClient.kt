@@ -47,7 +47,7 @@ class CyberWakeClient(private val context: Context) {
                     put("cmd", "WAKE_DESKTOP")
                     put("action", "silent_background")
                     put("app", "DASMO CYBER CAPTURE")
-                    put("version", "1.6.2")
+                    put("version", "1.7.0")
                     put("phone_ip", phoneIp)
                     put("phone_name", phoneName)
                     put("device_name", phoneName)
@@ -67,13 +67,13 @@ class CyberWakeClient(private val context: Context) {
                     }
                 }
 
-                // 2. Transmit 3 UDP bursts spaced 120ms apart for Wi-Fi reliability
+                // 2. Transmit 4 UDP bursts spaced 140ms apart for Wi-Fi reliability
                 var socket: DatagramSocket? = null
                 try {
                     socket = DatagramSocket()
                     socket.broadcast = true
 
-                    for (round in 0 until 3) {
+                    for (round in 0 until 4) {
                         for (target in targets) {
                             try {
                                 val packet = DatagramPacket(payload, payload.size, target, DESKTOP_WAKE_PORT)
@@ -82,7 +82,7 @@ class CyberWakeClient(private val context: Context) {
                                 Log.d(TAG, "Error sending UDP wake to $target: ${e.message}")
                             }
                         }
-                        if (round < 2) delay(120)
+                        if (round < 3) delay(140)
                     }
                 } catch (e: Exception) {
                     Log.w(TAG, "UDP socket failure during wake: ${e.message}")

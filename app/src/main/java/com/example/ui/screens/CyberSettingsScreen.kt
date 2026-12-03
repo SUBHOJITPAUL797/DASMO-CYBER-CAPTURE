@@ -11,33 +11,37 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-
-
-
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -45,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -62,16 +68,35 @@ import androidx.compose.ui.unit.sp
 import com.example.model.CyberConfig
 import com.example.model.PairedDevice
 import com.example.model.StreamResolution
-import com.example.ui.theme.*
-
+import com.example.ui.theme.SuperBorder
+import com.example.ui.theme.SuperBorderSoft
+import com.example.ui.theme.SuperCanvas
+import com.example.ui.theme.SuperCard
+import com.example.ui.theme.SuperCardElevated
+import com.example.ui.theme.SuperRail
+import com.example.ui.theme.SuperTextMuted
+import com.example.ui.theme.SuperTextPrimary
+import com.example.ui.theme.SuperTextSecondary
+import com.example.ui.theme.SwiggyOrange
+import com.example.ui.theme.SwiggyOrangeDim
+import com.example.ui.theme.UberBlue
+import com.example.ui.theme.UberBlueDim
+import com.example.ui.theme.UberCrimson
+import com.example.ui.theme.UberCrimsonDim
+import com.example.ui.theme.UberEmerald
+import com.example.ui.theme.UberEmeraldDim
+import com.example.updater.AppUpdateInfo
+import com.example.updater.CyberUpdateManager
+import com.example.updater.UpdateDownloadState
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CyberSettingsScreen(
     config: CyberConfig,
     pairedDevices: List<PairedDevice>,
-    updateInfo: com.example.updater.AppUpdateInfo = com.example.updater.AppUpdateInfo(),
-    downloadState: com.example.updater.UpdateDownloadState = com.example.updater.UpdateDownloadState.Idle,
+    updateInfo: AppUpdateInfo = AppUpdateInfo(),
+    downloadState: UpdateDownloadState = UpdateDownloadState.Idle,
     onResolutionChanged: (StreamResolution) -> Unit,
     onToggleMirror: () -> Unit,
     onToggleGrid: () -> Unit,
@@ -79,7 +104,7 @@ fun CyberSettingsScreen(
     onRemoveDevice: (PairedDevice) -> Unit,
     onCheckUpdatesClick: (() -> Unit)? = null,
     onStartDownload: ((String) -> Unit)? = null,
-    onInstallApk: ((java.io.File?) -> Unit)? = null,
+    onInstallApk: ((File?) -> Unit)? = null,
     onCancelDownload: (() -> Unit)? = null,
     onBackClick: () -> Unit
 ) {
@@ -89,84 +114,118 @@ fun CyberSettingsScreen(
     var newDeviceIp by remember { mutableStateOf("") }
     val context = LocalContext.current
 
-    androidx.compose.runtime.LaunchedEffect(updateInfo.isUpdateAvailable) {
+    LaunchedEffect(updateInfo.isUpdateAvailable) {
         if (updateInfo.isUpdateAvailable) {
             showUpdateModal = true
         }
     }
 
     Scaffold(
+        containerColor = SuperCanvas,
         topBar = {
             TopAppBar(
-                title = {
-                    Text(
-                        text = "Settings",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 18.sp,
-                        color = CyberTextPrimary
-                    )
-                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = SuperRail,
+                    titleContentColor = SuperTextPrimary
+                ),
                 navigationIcon = {
-                    IconButton(onClick = onBackClick, modifier = Modifier.testTag("btn_back_settings")) {
+                    IconButton(
+                        onClick = onBackClick,
+                        modifier = Modifier.testTag("btn_back_settings")
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = CyberTextPrimary
+                            tint = SuperTextPrimary
                         )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CyberDark)
+                title = {
+                    Column {
+                        Text(
+                            text = "Studio Settings",
+                            fontFamily = FontFamily.Default,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = SuperTextPrimary
+                        )
+                        Text(
+                            text = "Stream quality, devices & updates",
+                            fontFamily = FontFamily.Default,
+                            fontSize = 11.sp,
+                            color = SuperTextSecondary
+                        )
+                    }
+                },
+                modifier = Modifier.statusBarsPadding()
             )
-        },
-        containerColor = CyberBlack
-    ) { padding ->
+        }
+    ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .background(SuperCanvas)
+                .padding(innerPadding)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Section 1: Stream Resolution Presets
+            // 1. Video Stream Resolution
             item {
-                CyberSettingsCard(title = "Video Stream Resolution", icon = Icons.Default.Videocam) {
+                CyberSettingsCard(
+                    title = "Video Stream Quality",
+                    icon = Icons.Filled.Videocam,
+                    iconTint = UberBlue
+                ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         StreamResolution.values().forEach { res ->
                             val isSelected = res == config.resolution
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSelected) CyberCyan.copy(alpha = 0.12f) else CyberSurfaceVariant)
-                                    .border(1.dp, if (isSelected) CyberCyan else CyberBorder.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (isSelected) UberBlueDim else SuperCardElevated)
+                                    .border(
+                                        1.dp,
+                                        if (isSelected) UberBlue else SuperBorderSoft,
+                                        RoundedCornerShape(14.dp)
+                                    )
                                     .clickable { onResolutionChanged(res) }
-                                    .padding(12.dp)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
                                     .testTag("res_option_${res.name}"),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = res.label,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.sp,
-                                        color = if (isSelected) CyberCyan else CyberTextPrimary
+                                        color = if (isSelected) SuperTextPrimary else SuperTextPrimary,
+                                        fontSize = 14.sp,
+                                        fontFamily = FontFamily.Default,
+                                        fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "${res.width}x${res.height} · ${res.desc}",
-                                        fontFamily = FontFamily.Monospace,
+                                        text = res.desc,
+                                        color = SuperTextSecondary,
                                         fontSize = 11.sp,
-                                        color = CyberTextMuted
+                                        fontFamily = FontFamily.Default
                                     )
                                 }
-
                                 if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = "Selected",
-                                        tint = CyberCyan,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(UberBlue)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = "Selected",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -174,9 +233,13 @@ fun CyberSettingsScreen(
                 }
             }
 
-            // Section 2: Viewfinder HUD & Mirroring
+            // 2. Viewfinder & Composition
             item {
-                CyberSettingsCard(title = "Viewfinder & Composition", icon = Icons.Default.Settings) {
+                CyberSettingsCard(
+                    title = "Camera Viewfinder",
+                    icon = Icons.Filled.Settings,
+                    iconTint = SwiggyOrange
+                ) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -184,21 +247,33 @@ fun CyberSettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Rule of Thirds Grid", fontWeight = FontWeight.Medium, fontSize = 13.sp, color = CyberTextPrimary)
-                                Text("Display composition alignment grid overlay", fontSize = 11.sp, color = CyberTextMuted)
+                                Text(
+                                    text = "Rule of Thirds Grid",
+                                    color = SuperTextPrimary,
+                                    fontSize = 14.sp,
+                                    fontFamily = FontFamily.Default,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Subtle framing lines on camera preview",
+                                    color = SuperTextSecondary,
+                                    fontSize = 11.sp
+                                )
                             }
                             Switch(
                                 checked = config.showGrid,
                                 onCheckedChange = { onToggleGrid() },
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
-                                    checkedTrackColor = CyberCyan,
-                                    uncheckedThumbColor = CyberTextMuted,
-                                    uncheckedTrackColor = CyberSurfaceVariant
+                                    checkedTrackColor = UberBlue,
+                                    uncheckedThumbColor = SuperTextSecondary,
+                                    uncheckedTrackColor = SuperCardElevated
                                 ),
                                 modifier = Modifier.testTag("switch_grid")
                             )
                         }
+
+                        HorizontalDivider(color = SuperBorderSoft)
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -206,17 +281,27 @@ fun CyberSettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Mirror Front Camera", fontWeight = FontWeight.Medium, fontSize = 13.sp, color = CyberTextPrimary)
-                                Text("Flip front selfie feed horizontally for natural look", fontSize = 11.sp, color = CyberTextMuted)
+                                Text(
+                                    text = "Mirror Horizontal Feed",
+                                    color = SuperTextPrimary,
+                                    fontSize = 14.sp,
+                                    fontFamily = FontFamily.Default,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Flip selfie preview horizontally",
+                                    color = SuperTextSecondary,
+                                    fontSize = 11.sp
+                                )
                             }
                             Switch(
                                 checked = config.isMirrored,
                                 onCheckedChange = { onToggleMirror() },
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
-                                    checkedTrackColor = CyberCyan,
-                                    uncheckedThumbColor = CyberTextMuted,
-                                    uncheckedTrackColor = CyberSurfaceVariant
+                                    checkedTrackColor = UberBlue,
+                                    uncheckedThumbColor = SuperTextSecondary,
+                                    uncheckedTrackColor = SuperCardElevated
                                 ),
                                 modifier = Modifier.testTag("switch_mirror")
                             )
@@ -225,94 +310,226 @@ fun CyberSettingsScreen(
                 }
             }
 
-            // Section 3: Paired Desktop PCs (Wi-Fi Auto-Discovery)
+            // 3. Paired Desktop Workstations (Deduplicated by IP)
             item {
-                CyberSettingsCard(title = "Paired Desktop Workstations", icon = Icons.Default.Computer) {
+                CyberSettingsCard(
+                    title = "Paired Desktop PCs",
+                    icon = Icons.Filled.Computer,
+                    iconTint = UberEmerald
+                ) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (pairedDevices.isEmpty()) {
-                            Text(
-                                text = "No paired PCs saved. Broadcast on local network or add PC IP manually below.",
-                                fontSize = 12.sp,
-                                color = CyberTextMuted
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = SuperCardElevated,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "No paired PCs saved yet. Tap Start Stream on the dashboard and open DASMO Desktop on your Wi-Fi to auto-pair.",
+                                    color = SuperTextSecondary,
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Default,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
                         } else {
                             pairedDevices.forEach { device ->
-                                Row(
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = SuperCardElevated,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(CyberSurfaceVariant)
-                                        .padding(12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .border(1.dp, SuperBorderSoft, RoundedCornerShape(14.dp))
                                 ) {
-                                    Column {
-                                        Text(device.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = CyberTextPrimary)
-                                        Text("${device.ipAddress}:${device.port} · ${device.connectionType}", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = CyberTextSecondary)
-                                    }
-
-                                    IconButton(onClick = { onRemoveDevice(device) }, modifier = Modifier.size(28.dp)) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = CyberRed, modifier = Modifier.size(16.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(UberEmeraldDim)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Wifi,
+                                                    contentDescription = null,
+                                                    tint = UberEmerald,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            Column {
+                                                Text(
+                                                    text = device.name,
+                                                    color = SuperTextPrimary,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = "${device.ipAddress}:${device.port}",
+                                                    color = SuperTextSecondary,
+                                                    fontSize = 11.sp,
+                                                    fontFamily = FontFamily.Monospace
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { onRemoveDevice(device) },
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(UberCrimsonDim)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Delete,
+                                                contentDescription = "Remove PC",
+                                                tint = UberCrimson,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        Button(
+                        OutlinedButton(
                             onClick = { showAddDeviceDialog = true },
-                            modifier = Modifier.fillMaxWidth().testTag("btn_add_paired_device"),
-                            shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = CyberSurfaceVariant, contentColor = CyberCyan)
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .testTag("btn_add_paired_device")
                         ) {
-                            Text("+ Add Desktop PC Manually", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            Icon(
+                                imageVector = Icons.Filled.NetworkCheck,
+                                contentDescription = null,
+                                tint = UberBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Add Desktop PC Manually",
+                                color = UberBlue,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp
+                            )
                         }
                     }
                 }
             }
 
-            // Section 4: Zero USB Wireless Architecture Information
+            // 4. Desktop Driver & Audio Pipeline
             item {
-                CyberSettingsCard(title = "Desktop Driver & Audio Pipeline", icon = Icons.Default.Info) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("• Device Name in WhatsApp Desktop: \"DASMO CYBER CAPTURE\"", fontSize = 12.sp, color = CyberGreen, fontWeight = FontWeight.Medium)
-                        Text("• Microphones: Direct PCM 48kHz Wireless Audio", fontSize = 12.sp, color = CyberCyan)
-                        Text("• Companion Server: http://[PHONE_IP]:${config.serverPort}", fontSize = 12.sp, color = CyberTextPrimary)
-                        Text("• Transmission: 100% On-The-Air Wi-Fi & LAN (Zero USB Cables Required)", fontSize = 11.sp, color = CyberTextSecondary)
+                CyberSettingsCard(
+                    title = "Desktop Virtual Drivers",
+                    icon = Icons.Filled.Info,
+                    iconTint = UberBlue
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = SuperCardElevated,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Camera Device: DASMO CAMERA (Virtual DirectShow)",
+                                    fontSize = 12.sp,
+                                    color = UberEmerald,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Mic Device: DASMO Virtual Microphone (48kHz PCM)",
+                                    fontSize = 12.sp,
+                                    color = UberBlue,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Background Wake: Port 8089 silent launch enabled when you tap Start Camera Stream.",
+                                    fontSize = 11.sp,
+                                    color = SuperTextSecondary
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            // Section 5: In-App Updates & Releases
+            // 5. Software Updates & Releases
             item {
-                CyberSettingsCard(title = "Software Updates & Releases", icon = Icons.Default.Settings) {
+                CyberSettingsCard(
+                    title = "App Updates",
+                    icon = Icons.Filled.SystemUpdate,
+                    iconTint = SwiggyOrange
+                ) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
-                                Text("Current Version: v${updateInfo.currentVersion}", fontSize = 13.sp, color = CyberTextPrimary, fontWeight = FontWeight.Medium)
-                                Text(if (updateInfo.isUpdateAvailable) "Latest: v${updateInfo.latestVersion} (Update Available)" else "System is up to date", fontSize = 11.sp, color = if (updateInfo.isUpdateAvailable) CyberGreen else CyberTextMuted)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Installed: v${updateInfo.currentVersion}",
+                                    fontSize = 13.sp,
+                                    color = SuperTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (updateInfo.isUpdateAvailable) {
+                                        "New v${updateInfo.latestVersion} ready to install"
+                                    } else {
+                                        "You are on the latest checked build"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = if (updateInfo.isUpdateAvailable) UberEmerald else SuperTextSecondary
+                                )
                             }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (updateInfo.isUpdateAvailable) CyberGreen.copy(alpha = 0.15f) else CyberCyan.copy(alpha = 0.12f))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+
+                            Surface(
+                                shape = RoundedCornerShape(100.dp),
+                                color = if (updateInfo.isUpdateAvailable) UberEmeraldDim else UberBlueDim
                             ) {
-                                Text(if (updateInfo.isUpdateAvailable) "UPDATE READY" else "UP TO DATE", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = if (updateInfo.isUpdateAvailable) CyberGreen else CyberCyan)
+                                Text(
+                                    text = if (updateInfo.isUpdateAvailable) "v${updateInfo.latestVersion}" else "Synced",
+                                    color = if (updateInfo.isUpdateAvailable) UberEmerald else UberBlue,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
                             }
                         }
 
                         if (updateInfo.isUpdateAvailable) {
                             Button(
                                 onClick = { showUpdateModal = true },
-                                modifier = Modifier.fillMaxWidth().testTag("btn_view_update_details"),
-                                shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = CyberGreen, contentColor = CyberBlack)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp)
+                                    .testTag("btn_view_update_details"),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = UberEmerald,
+                                    contentColor = Color.Black
+                                )
                             ) {
-                                Text("View Update & Changelog (v${updateInfo.latestVersion})", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(
+                                    text = "View Update & Changelog (v${updateInfo.latestVersion})",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
                             }
                         }
 
@@ -321,33 +538,48 @@ fun CyberSettingsScreen(
                                 onCheckUpdatesClick?.invoke()
                                 showUpdateModal = true
                             },
-                            modifier = Modifier.fillMaxWidth().testTag("btn_check_updates_settings"),
-                            shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = CyberCyan, contentColor = Color.White)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .testTag("btn_check_updates_settings"),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = UberBlue,
+                                contentColor = Color.White
+                            )
                         ) {
-                            Text("Check for Updates Now", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text(
+                                text = "Check for Updates Now",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
                         }
 
-                        Button(
+                        OutlinedButton(
                             onClick = {
-                                com.example.updater.CyberUpdateManager.openUpdateLink(
+                                CyberUpdateManager.openUpdateLink(
                                     context,
                                     "https://github.com/SUBHOJITPAUL797/DASMO-CYBER-CAPTURE/releases"
                                 )
                             },
-                            modifier = Modifier.fillMaxWidth().testTag("btn_view_releases_github"),
-                            shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = CyberSurfaceVariant, contentColor = CyberTextPrimary)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                                .testTag("btn_view_releases_github"),
+                            shape = RoundedCornerShape(14.dp)
                         ) {
-                            Text("View Releases on GitHub", fontSize = 13.sp)
+                            Text(
+                                text = "View Releases on GitHub",
+                                color = SuperTextPrimary,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 13.sp
+                            )
                         }
                     }
                 }
             }
 
-            item {
-                Spacer(modifier = Modifier.height(24.dp))
-            }
+            item { Spacer(modifier = Modifier.height(16.dp)) }
         }
     }
 
@@ -365,45 +597,72 @@ fun CyberSettingsScreen(
     if (showAddDeviceDialog) {
         AlertDialog(
             onDismissRequest = { showAddDeviceDialog = false },
-            title = { Text("Add Paired Desktop PC", fontWeight = FontWeight.SemiBold, color = CyberTextPrimary) },
+            containerColor = SuperCard,
+            titleContentColor = SuperTextPrimary,
+            title = {
+                Text(
+                    text = "Add Desktop PC",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp,
+                    color = SuperTextPrimary
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = newDeviceName,
                         onValueChange = { newDeviceName = it },
-                        label = { Text("PC Name (e.g. Subhojit-Workstation)") },
-                        modifier = Modifier.fillMaxWidth().testTag("input_device_name")
+                        label = { Text("PC Name (e.g. Studio PC)") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = UberBlue,
+                            unfocusedBorderColor = SuperBorder,
+                            focusedTextColor = SuperTextPrimary,
+                            unfocusedTextColor = SuperTextPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input_device_name")
                     )
                     OutlinedTextField(
                         value = newDeviceIp,
                         onValueChange = { newDeviceIp = it },
-                        label = { Text("PC IP Address (e.g. 192.168.1.100)") },
-                        modifier = Modifier.fillMaxWidth().testTag("input_device_ip")
+                        label = { Text("Local IP (e.g. 192.168.1.100)") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = UberBlue,
+                            unfocusedBorderColor = SuperBorder,
+                            focusedTextColor = SuperTextPrimary,
+                            unfocusedTextColor = SuperTextPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input_device_ip")
                     )
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        if (newDeviceName.isNotEmpty() && newDeviceIp.isNotEmpty()) {
-                            onAddDevice(newDeviceName, newDeviceIp)
+                        if (newDeviceName.isNotBlank() && newDeviceIp.isNotBlank()) {
+                            onAddDevice(newDeviceName.trim(), newDeviceIp.trim())
                             newDeviceName = ""
                             newDeviceIp = ""
                             showAddDeviceDialog = false
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = CyberCyan, contentColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(containerColor = UberBlue),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.testTag("btn_confirm_add_device")
                 ) {
-                    Text("Save Connection", fontWeight = FontWeight.Medium)
+                    Text("Save PC", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showAddDeviceDialog = false }) {
-                    Text("Cancel", color = CyberTextSecondary)
+                    Text("Cancel", color = SuperTextSecondary)
                 }
-            },
-            containerColor = CyberSurface
+            }
         )
     }
 }
@@ -411,15 +670,16 @@ fun CyberSettingsScreen(
 @Composable
 fun CyberSettingsCard(
     title: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
+    iconTint: Color = UberBlue,
     content: @Composable () -> Unit
 ) {
-    Card(
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = CyberSurface),
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = SuperCard,
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, CyberBorder, RoundedCornerShape(12.dp))
+            .border(1.dp, SuperBorderSoft, RoundedCornerShape(20.dp))
     ) {
         Column(
             modifier = Modifier
@@ -429,14 +689,28 @@ fun CyberSettingsCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(imageVector = icon, contentDescription = null, tint = CyberCyan, modifier = Modifier.size(18.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(iconTint.copy(alpha = 0.16f))
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
                 Text(
                     text = title,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                    color = CyberTextPrimary
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = SuperTextPrimary
                 )
             }
             content()

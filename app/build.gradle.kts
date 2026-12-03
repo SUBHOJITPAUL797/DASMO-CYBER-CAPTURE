@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.dasmocapt.wpxnzv"
     minSdk = 24
     targetSdk = 36
-    versionCode = 18
-    versionName = "1.6.2"
+    versionCode = 19
+    versionName = "1.7.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

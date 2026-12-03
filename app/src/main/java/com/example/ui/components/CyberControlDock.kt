@@ -14,15 +14,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Cameraswitch
-import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Headset
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Pause
@@ -31,31 +32,37 @@ import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.CameraFacing
 import com.example.model.CyberConfig
-import com.example.ui.theme.*
-
+import com.example.model.CyberFilter
+import com.example.ui.theme.SuperBorder
+import com.example.ui.theme.SuperBorderSoft
+import com.example.ui.theme.SuperCard
+import com.example.ui.theme.SuperCardElevated
+import com.example.ui.theme.SuperTextPrimary
+import com.example.ui.theme.SuperTextSecondary
+import com.example.ui.theme.SwiggyOrange
+import com.example.ui.theme.UberBlue
+import com.example.ui.theme.UberCrimson
+import com.example.ui.theme.UberEmerald
 
 @Composable
 fun CyberControlDock(
@@ -74,130 +81,168 @@ fun CyberControlDock(
     modifier: Modifier = Modifier
 ) {
     val startButtonBg by animateColorAsState(
-        targetValue = if (isStreaming) StudioDanger else StudioPrimary,
-        animationSpec = tween(300),
+        targetValue = if (isStreaming) UberCrimson else UberBlue,
+        animationSpec = tween(250),
         label = "btn_bg"
     )
 
-    Column(
+    Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = SuperCard,
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(StudioSurface)
-            .border(1.dp, StudioBorder, RoundedCornerShape(20.dp))
-            .padding(14.dp)
-            .testTag("cyber_control_dock"),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .border(1.dp, SuperBorderSoft, RoundedCornerShape(26.dp))
+            .testTag("cyber_control_dock")
     ) {
-        // Quick Action Icon Row (Simultaneous Call Controls)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CyberDockIconButton(
-                icon = if (config.isVideoPaused) Icons.Default.Pause else Icons.Default.Videocam,
-                label = if (config.isVideoPaused) "Paused" else "Video",
-                isActive = config.isVideoPaused,
-                activeColor = StudioDanger,
-                inactiveColor = StudioTextSecondary,
-                testTag = "btn_pause_video",
-                onClick = onTogglePauseVideoClick
-            )
-
-            CyberDockIconButton(
-                icon = if (config.isMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                label = if (config.isMicMuted) "Muted" else "Mic On",
-                isActive = !config.isMicMuted,
-                activeColor = StudioSuccess,
-                inactiveColor = StudioDanger,
-                testTag = "btn_toggle_mic",
-                onClick = onToggleMicClick
-            )
-
-            CyberDockIconButton(
-                icon = if (config.isSpeakerEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                label = if (config.isSpeakerEnabled) "Speaker" else "Spk Off",
-                isActive = config.isSpeakerEnabled,
-                activeColor = StudioPrimary,
-                inactiveColor = StudioTextSecondary,
-                testTag = "btn_toggle_speaker",
-                onClick = onToggleSpeakerClick
-            )
-
-            CyberDockIconButton(
-                icon = Icons.Default.Cameraswitch,
-                label = "Flip",
-                testTag = "btn_flip_camera",
-                onClick = onSwitchCameraClick
-            )
-
-            CyberDockIconButton(
-                icon = if (config.isTorchOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
-                label = "Torch",
-                isActive = config.isTorchOn,
-                activeColor = StudioWarning,
-                testTag = "btn_toggle_torch",
-                onClick = onToggleTorchClick
-            )
-
-            CyberDockIconButton(
-                icon = Icons.Default.GraphicEq,
-                label = "Audio",
-                testTag = "btn_open_audio_studio",
-                onClick = onOpenAudioStudioClick
-            )
-
-            CyberDockIconButton(
-                icon = Icons.Default.QrCode,
-                label = "PC Link",
-                testTag = "btn_open_pc_link",
-                onClick = onOpenQrPortalClick
-            )
-
-            CyberDockIconButton(
-                icon = Icons.Default.Settings,
-                label = "Settings",
-                testTag = "btn_open_settings",
-                onClick = onOpenSettingsClick
-            )
-        }
-
-        // Master TRANSMIT / STOP Stream Button
-        Button(
-            onClick = onStartStopClick,
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
-                .shadow(
-                    elevation = if (isStreaming) 8.dp else 4.dp,
-                    shape = RoundedCornerShape(12.dp),
-                    spotColor = startButtonBg.copy(alpha = 0.5f)
-                )
-                .testTag("btn_master_start_stop"),
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = startButtonBg,
-                contentColor = Color.White
-            )
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Subtle bottom-sheet handle bar (Uber/Swiggy signature)
+            Box(
+                modifier = Modifier
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(100.dp))
+                    .background(SuperBorder)
+            )
+
+            // Primary Quick Controls Row (5 hardware tiles)
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = if (isStreaming) Icons.Default.Stop else Icons.Default.PlayArrow,
-                    contentDescription = if (isStreaming) "Stop Streaming" else "Start Camera Stream",
-                    modifier = Modifier.size(20.dp)
+                CyberDockIconButton(
+                    icon = if (config.isVideoPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                    label = if (config.isVideoPaused) "Resume" else "Freeze",
+                    isActive = config.isVideoPaused,
+                    activeColor = SwiggyOrange,
+                    testTag = "btn_pause_video",
+                    onClick = onTogglePauseVideoClick,
+                    modifier = Modifier.weight(1f)
                 )
 
+                CyberDockIconButton(
+                    icon = if (config.isMicMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                    label = if (config.isMicMuted) "Muted" else "Mic On",
+                    isActive = !config.isMicMuted,
+                    activeColor = UberEmerald,
+                    inactiveColor = UberCrimson,
+                    testTag = "btn_toggle_mic",
+                    onClick = onToggleMicClick,
+                    modifier = Modifier.weight(1f)
+                )
+
+                CyberDockIconButton(
+                    icon = if (config.isSpeakerEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                    label = if (config.isSpeakerEnabled) "Speaker" else "Muted",
+                    isActive = config.isSpeakerEnabled,
+                    activeColor = UberBlue,
+                    testTag = "btn_toggle_speaker",
+                    onClick = onToggleSpeakerClick,
+                    modifier = Modifier.weight(1f)
+                )
+
+                CyberDockIconButton(
+                    icon = Icons.Filled.Cameraswitch,
+                    label = if (config.cameraFacing == CameraFacing.FRONT) "Front" else "Flip",
+                    isActive = config.cameraFacing == CameraFacing.FRONT,
+                    activeColor = UberBlue,
+                    testTag = "btn_flip_camera",
+                    onClick = onSwitchCameraClick,
+                    modifier = Modifier.weight(1f)
+                )
+
+                CyberDockIconButton(
+                    icon = if (config.isTorchOn) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
+                    label = if (config.isTorchOn) "Light" else "Torch",
+                    isActive = config.isTorchOn,
+                    activeColor = SwiggyOrange,
+                    testTag = "btn_toggle_torch",
+                    onClick = onToggleTorchClick,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Secondary Tools Strip (4 pill tiles)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SuperSecondaryPill(
+                    icon = Icons.Filled.AutoFixHigh,
+                    label = "Effects",
+                    isActive = config.activeFilter != CyberFilter.NONE,
+                    activeColor = SwiggyOrange,
+                    onClick = onOpenFiltersClick,
+                    modifier = Modifier.weight(1f)
+                )
+
+                SuperSecondaryPill(
+                    icon = Icons.Filled.GraphicEq,
+                    label = "Audio",
+                    isActive = false,
+                    activeColor = UberEmerald,
+                    onClick = onOpenAudioStudioClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("btn_open_audio_studio")
+                )
+
+                SuperSecondaryPill(
+                    icon = Icons.Filled.QrCode,
+                    label = "PC Link",
+                    isActive = false,
+                    activeColor = UberBlue,
+                    onClick = onOpenQrPortalClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("btn_open_pc_link")
+                )
+
+                SuperSecondaryPill(
+                    icon = Icons.Filled.Settings,
+                    label = "Settings",
+                    isActive = false,
+                    activeColor = UberBlue,
+                    onClick = onOpenSettingsClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("btn_open_settings")
+                )
+            }
+
+            // Flagship Uber-Style Master Action Button
+            Button(
+                onClick = onStartStopClick,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = startButtonBg,
+                    contentColor = Color.White
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("btn_master_start_stop")
+            ) {
+                Icon(
+                    imageVector = if (isStreaming) Icons.Filled.Stop else Icons.Filled.Videocam,
+                    contentDescription = if (isStreaming) "Stop Stream" else "Start Stream",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (isStreaming) "Stop Streaming" else "Start Camera Stream",
-                    fontFamily = FontFamily.Default,
-                    fontWeight = FontWeight.SemiBold,
+                    text = if (isStreaming) "Stop Camera Stream" else "Start Camera Stream",
                     fontSize = 15.sp,
-                    letterSpacing = 0.3.sp
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
                 )
             }
         }
@@ -209,46 +254,83 @@ fun CyberDockIconButton(
     icon: ImageVector,
     label: String,
     isActive: Boolean = false,
-    activeColor: Color = StudioPrimary,
-    inactiveColor: Color = StudioTextSecondary,
+    activeColor: Color = UberBlue,
+    inactiveColor: Color = SuperTextSecondary,
     testTag: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val tileBg = if (isActive) activeColor.copy(alpha = 0.16f) else SuperCardElevated
+    val iconColor = if (isActive) activeColor else inactiveColor
+    val tileBorder = if (isActive) activeColor.copy(alpha = 0.42f) else SuperBorderSoft
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(tileBg)
+            .border(1.dp, tileBorder, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 3.dp, vertical = 2.dp)
+            .padding(vertical = 8.dp, horizontal = 4.dp)
             .testTag(testTag)
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(if (isActive) activeColor.copy(alpha = 0.16f) else StudioSurfaceElevated)
-                .border(
-                    1.dp,
-                    if (isActive) activeColor.copy(alpha = 0.7f) else StudioBorderSubtle,
-                    CircleShape
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (isActive) activeColor else inactiveColor,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = iconColor,
+            modifier = Modifier.size(20.dp)
+        )
         Text(
             text = label,
+            color = if (isActive) SuperTextPrimary else SuperTextSecondary,
             fontSize = 10.sp,
             fontFamily = FontFamily.Default,
-            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (isActive) activeColor else StudioTextSecondary
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SuperSecondaryPill(
+    icon: ImageVector,
+    label: String,
+    isActive: Boolean,
+    activeColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isActive) activeColor.copy(alpha = 0.16f) else SuperCardElevated)
+            .border(
+                1.dp,
+                if (isActive) activeColor.copy(alpha = 0.45f) else SuperBorderSoft,
+                RoundedCornerShape(12.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 8.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (isActive) activeColor else SuperTextSecondary,
+            modifier = Modifier.size(15.dp)
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+            text = label,
+            color = if (isActive) SuperTextPrimary else SuperTextSecondary,
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Default,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

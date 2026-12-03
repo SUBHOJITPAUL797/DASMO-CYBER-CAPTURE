@@ -34,7 +34,7 @@ class CyberStreamServer(
     private val onAudioFeedConnected: ((OutputStream) -> Unit)? = null,
     private val onAudioFeedDisconnected: ((OutputStream) -> Unit)? = null,
     private val telemetryProvider: (() -> JSONObject?)? = null,
-    private val onClientConnected: ((String) -> Unit)? = null
+    private val onClientConnected: ((String, String?) -> Unit)? = null
 ) {
     private var serverSocket: ServerSocket? = null
     private var serverJob: Job? = null
@@ -45,6 +45,13 @@ class CyberStreamServer(
     private val activeMjpegChannels = ConcurrentHashMap<OutputStream, Channel<ByteArray>>()
     private val activeWsChannels = ConcurrentHashMap<OutputStream, Channel<ByteArray>>()
     private val activeAudioStreams = CopyOnWriteArrayList<OutputStream>()
+
+    // Track unique connected PC host IPs across all media & telemetry channels
+    private val activeMjpegClientIps = ConcurrentHashMap<OutputStream, String>()
+    private val activeWsClientIps = ConcurrentHashMap<OutputStream, String>()
+    private val activeAudioClientIps = ConcurrentHashMap<OutputStream, String>()
+    private val activeSpeakerClientIps = ConcurrentHashMap<OutputStream, String>()
+    private val telemetryClients = ConcurrentHashMap<String, Long>()
     private val isSpeakerFeedActive = AtomicBoolean(false)
     private val lastTelemetryRequestTime = AtomicLong(0)
 
@@ -128,11 +135,6 @@ class CyberStreamServer(
                 val inputStream = socket.getInputStream()
                 val outputStream = socket.getOutputStream()
 
-                val remoteIp = socket.inetAddress?.hostAddress
-                if (!remoteIp.isNullOrBlank() && remoteIp != "127.0.0.1" && remoteIp != "0.0.0.0") {
-                    onClientConnected?.invoke(remoteIp)
-                }
-
                 val headerLines = readHttpHeaderLines(inputStream)
                 if (headerLines.isEmpty()) return@withContext
 
@@ -150,6 +152,14 @@ class CyberStreamServer(
                     if (headerParts.size == 2) {
                         headers[headerParts[0].lowercase()] = headerParts[1]
                     }
+                }
+
+                val normalizedIp = normalizeRemoteIp(socket.inetAddress?.hostAddress)
+                val queryPcName = extractQueryParam(uri, "pc_name")?.takeIf { it.isNotBlank() }
+                val headerPcName = headers["x-dasmo-host"]?.trim()?.takeIf { it.isNotBlank() }
+                val resolvedPcName = headerPcName ?: queryPcName
+                if (normalizedIp != null) {
+                    onClientConnected?.invoke(normalizedIp, resolvedPcName)
                 }
 
                 // Handle CORS preflight
@@ -201,6 +211,7 @@ class CyberStreamServer(
                         uri.startsWith("/ws/video") || uri.startsWith("/ws/stream") -> {
                             val wsChannel = Channel<ByteArray>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
                             activeWsChannels[outputStream] = wsChannel
+                            if (normalizedIp != null) activeWsClientIps[outputStream] = normalizedIp
                             updateClientCount()
                             latestJpegFrame?.let { wsChannel.trySend(it) }
 
@@ -215,6 +226,7 @@ class CyberStreamServer(
                             } catch (_: Exception) {
                             } finally {
                                 activeWsChannels.remove(outputStream)
+                                activeWsClientIps.remove(outputStream)
                                 wsChannel.close()
                                 updateClientCount()
                                 try { socket.close() } catch (_: Exception) {}
@@ -225,6 +237,7 @@ class CyberStreamServer(
                         uri.startsWith("/ws/mic") || uri.startsWith("/ws/audio") -> {
                             val wsOut = WebSocketBinaryOutputStream(outputStream)
                             activeAudioStreams.add(wsOut)
+                            if (normalizedIp != null) activeAudioClientIps[wsOut] = normalizedIp
                             updateClientCount()
                             onAudioFeedConnected?.invoke(wsOut)
 
@@ -237,6 +250,7 @@ class CyberStreamServer(
                             } catch (_: Exception) {
                             } finally {
                                 activeAudioStreams.remove(wsOut)
+                                activeAudioClientIps.remove(wsOut)
                                 updateClientCount()
                                 onAudioFeedDisconnected?.invoke(wsOut)
                                 try { socket.close() } catch (_: Exception) {}
@@ -247,9 +261,10 @@ class CyberStreamServer(
                         uri.startsWith("/ws/speaker") -> {
                             socket.tcpNoDelay = true
                             socket.receiveBufferSize = 65536
-                            isSpeakerFeedActive.set(true)
+                            if (normalizedIp != null) activeSpeakerClientIps[outputStream] = normalizedIp
+                            isSpeakerFeedActive.set(activeSpeakerClientIps.isNotEmpty())
                             updateClientCount()
-                            Log.i("CyberStreamServer", "[WS SPEAKER] PC speaker stream connected from ${socket.inetAddress?.hostAddress}")
+                            Log.i("CyberStreamServer", "[WS SPEAKER] PC speaker stream connected from ${normalizedIp ?: socket.inetAddress?.hostAddress}")
 
                             try {
                                 while (socket.isConnected && !socket.isClosed && isRunning.get()) {
@@ -260,7 +275,8 @@ class CyberStreamServer(
                                 }
                             } catch (_: Exception) {
                             } finally {
-                                isSpeakerFeedActive.set(false)
+                                activeSpeakerClientIps.remove(outputStream)
+                                isSpeakerFeedActive.set(activeSpeakerClientIps.isNotEmpty())
                                 updateClientCount()
                                 try { socket.close() } catch (_: Exception) {}
                             }
@@ -270,6 +286,7 @@ class CyberStreamServer(
                             // Default fallback: Video WebSocket
                             val wsChannel = Channel<ByteArray>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
                             activeWsChannels[outputStream] = wsChannel
+                            if (normalizedIp != null) activeWsClientIps[outputStream] = normalizedIp
                             updateClientCount()
                             latestJpegFrame?.let { wsChannel.trySend(it) }
 
@@ -280,6 +297,7 @@ class CyberStreamServer(
                                 }
                             } finally {
                                 activeWsChannels.remove(outputStream)
+                                activeWsClientIps.remove(outputStream)
                                 wsChannel.close()
                                 updateClientCount()
                                 try { socket.close() } catch (_: Exception) {}
@@ -308,6 +326,7 @@ class CyberStreamServer(
 
                         val channel = Channel<ByteArray>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
                         activeMjpegChannels[outputStream] = channel
+                        if (normalizedIp != null) activeMjpegClientIps[outputStream] = normalizedIp
                         updateClientCount()
 
                         try {
@@ -328,6 +347,7 @@ class CyberStreamServer(
                         } catch (_: Exception) {
                         } finally {
                             activeMjpegChannels.remove(outputStream)
+                            activeMjpegClientIps.remove(outputStream)
                             channel.close()
                             updateClientCount()
                             try { socket.close() } catch (_: Exception) {}
@@ -392,12 +412,17 @@ class CyberStreamServer(
                     // Status JSON (Real Live Hardware Telemetry)
                     uri.startsWith("/status.json") -> {
                         lastTelemetryRequestTime.set(System.currentTimeMillis())
+                        if (normalizedIp != null) {
+                            telemetryClients[normalizedIp] = System.currentTimeMillis()
+                        }
                         updateClientCount()
 
+                        val activeChannelsTotal = activeMjpegChannels.size + activeWsChannels.size + activeAudioStreams.size + activeSpeakerClientIps.size
                         val json = (telemetryProvider?.invoke() ?: JSONObject()).apply {
                             put("app", "DASMO CYBER CAPTURE")
-                            put("version", "1.6.2")
+                            put("version", "1.7.0")
                             put("clients", connectedClientsCount.get())
+                            put("active_channels", activeChannelsTotal)
                             put("bitrate_kbps", _bitrateKbpsFlow.value)
                             put("total_bytes", totalBytesSent.get())
                             put("active_mjpeg_streams", activeMjpegChannels.size)
@@ -406,7 +431,7 @@ class CyberStreamServer(
                             put("websocket_video_url", "ws://$resolvedHostIp:$port/ws/video")
                             put("websocket_mic_url", "ws://$resolvedHostIp:$port/ws/mic")
                             put("websocket_speaker_url", "ws://$resolvedHostIp:$port/ws/speaker")
-                            put("client_ip", socket.inetAddress?.hostAddress ?: "")
+                            put("client_ip", normalizedIp ?: "")
                         }.toString()
 
                         val response = (
@@ -438,6 +463,7 @@ class CyberStreamServer(
                         outputStream.flush()
 
                         activeAudioStreams.add(outputStream)
+                        if (normalizedIp != null) activeAudioClientIps[outputStream] = normalizedIp
                         updateClientCount()
                         onAudioFeedConnected?.invoke(outputStream)
 
@@ -451,6 +477,7 @@ class CyberStreamServer(
                         } finally {
                             try { socket.close() } catch (_: Exception) {}
                             activeAudioStreams.remove(outputStream)
+                            activeAudioClientIps.remove(outputStream)
                             updateClientCount()
                             onAudioFeedDisconnected?.invoke(outputStream)
                         }
@@ -463,9 +490,10 @@ class CyberStreamServer(
                         outputStream.write(respHeader)
                         outputStream.flush()
 
-                        isSpeakerFeedActive.set(true)
+                        if (normalizedIp != null) activeSpeakerClientIps[outputStream] = normalizedIp
+                        isSpeakerFeedActive.set(activeSpeakerClientIps.isNotEmpty())
                         updateClientCount()
-                        Log.i("CyberStreamServer", "[SPEAKER] PC audio stream connected from ${socket.inetAddress?.hostAddress}")
+                        Log.i("CyberStreamServer", "[SPEAKER] PC audio stream connected from ${normalizedIp ?: socket.inetAddress?.hostAddress}")
 
                         val buffer = ByteArray(4096)
                         var leftover: Byte? = null
@@ -498,7 +526,8 @@ class CyberStreamServer(
                         } catch (e: Exception) {
                             Log.w("CyberStreamServer", "[SPEAKER] Audio stream error: ${e.message}")
                         } finally {
-                            isSpeakerFeedActive.set(false)
+                            activeSpeakerClientIps.remove(outputStream)
+                            isSpeakerFeedActive.set(activeSpeakerClientIps.isNotEmpty())
                             updateClientCount()
                             Log.i("CyberStreamServer", "[SPEAKER] PC audio stream disconnected")
                         }
@@ -584,10 +613,50 @@ class CyberStreamServer(
         return lines
     }
 
+    private fun normalizeRemoteIp(rawIp: String?): String? {
+        if (rawIp.isNullOrBlank()) return null
+        var clean = rawIp.trim()
+        if (clean.startsWith("::ffff:", ignoreCase = true)) {
+            clean = clean.substring(7)
+        }
+        val zoneIdx = clean.indexOf('%')
+        if (zoneIdx > 0) clean = clean.substring(0, zoneIdx)
+        if (clean == "127.0.0.1" || clean == "::1" || clean == "0.0.0.0" || clean == "0:0:0:0:0:0:0:1") {
+            return null
+        }
+        return clean
+    }
+
+    private fun extractQueryParam(uri: String, key: String): String? {
+        val qIdx = uri.indexOf('?')
+        if (qIdx == -1 || qIdx >= uri.length - 1) return null
+        val query = uri.substring(qIdx + 1)
+        for (pair in query.split("&")) {
+            val eqIdx = pair.indexOf('=')
+            if (eqIdx > 0) {
+                val k = try { java.net.URLDecoder.decode(pair.substring(0, eqIdx), "UTF-8") } catch (_: Exception) { pair.substring(0, eqIdx) }
+                if (k == key) {
+                    return try { java.net.URLDecoder.decode(pair.substring(eqIdx + 1), "UTF-8") } catch (_: Exception) { pair.substring(eqIdx + 1) }
+                }
+            }
+        }
+        return null
+    }
+
     private fun updateClientCount() {
-        val hasRecentTelemetry = (System.currentTimeMillis() - lastTelemetryRequestTime.get()) < 4000
-        val activeMedia = activeMjpegChannels.size + activeWsChannels.size + activeAudioStreams.size + (if (isSpeakerFeedActive.get()) 1 else 0)
-        val count = if (activeMedia > 0) activeMedia else if (hasRecentTelemetry) 1 else 0
+        val now = System.currentTimeMillis()
+        val uniqueIps = HashSet<String>()
+
+        activeMjpegClientIps.values.forEach { if (it.isNotBlank()) uniqueIps.add(it) }
+        activeWsClientIps.values.forEach { if (it.isNotBlank()) uniqueIps.add(it) }
+        activeAudioClientIps.values.forEach { if (it.isNotBlank()) uniqueIps.add(it) }
+        activeSpeakerClientIps.values.forEach { if (it.isNotBlank()) uniqueIps.add(it) }
+
+        val expired = telemetryClients.entries.filter { (now - it.value) > 5000 }.map { it.key }
+        expired.forEach { telemetryClients.remove(it) }
+        uniqueIps.addAll(telemetryClients.keys)
+
+        val count = uniqueIps.size
         connectedClientsCount.set(count)
         _connectedClientsFlow.value = count
     }
@@ -705,12 +774,17 @@ class CyberStreamServer(
             try { stream.close() } catch (_: Exception) {}
         }
         activeMjpegChannels.clear()
+        activeMjpegClientIps.clear()
 
         activeWsChannels.forEach { (stream, channel) ->
             try { channel.close() } catch (_: Exception) {}
             try { stream.close() } catch (_: Exception) {}
         }
         activeWsChannels.clear()
+        activeWsClientIps.clear()
+        activeAudioClientIps.clear()
+        activeSpeakerClientIps.clear()
+        telemetryClients.clear()
 
         updateClientCount()
         serverJob?.cancel()

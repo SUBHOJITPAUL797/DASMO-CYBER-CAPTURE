@@ -2,53 +2,77 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// ==========================================
-// DASMO STUDIO PRO - MODERN COLOR PALETTE
-// Clean, organized, studio-grade aesthetic
-// ==========================================
+// =========================================================================
+// DASMO CYBER CAPTURE — SWIGGY x UBER OBSIDIAN SUPER-APP DESIGN SYSTEM
+// =========================================================================
 
-// Primary Brand & Accents
-val StudioPrimary = Color(0xFF3B82F6)         // Crisp Cobalt / Azure
-val StudioPrimaryHover = Color(0xFF2563EB)    // Focused Deep Cobalt
-val StudioPrimaryDim = Color(0x263B82F6)      // 15% Soft Tint
-val StudioAccent = Color(0xFF0EA5E9)          // Sky / Cyan Refined
+// Core Super-App Tokens (Uber Obsidian + Uber Eats Emerald + Swiggy Orange)
+val SuperCanvas = Color(0xFF0B0B0F)          // Deep matte obsidian canvas
+val SuperRail = Color(0xFF121218)            // Navigation & sticky header bar
+val SuperCard = Color(0xFF181820)            // Primary elevated card surface
+val SuperCardElevated = Color(0xFF22222C)    // Interactive pills, controls, sheets
+val SuperCardHover = Color(0xFF2A2A36)       // Pressed / hovered tile surface
 
-// Functional Colors
-val StudioSuccess = Color(0xFF10B981)         // Refined Emerald Green (Live / Connected)
-val StudioSuccessDim = Color(0x2610B981)      // 15% Soft Green Tint
-val StudioDanger = Color(0xFFEF4444)          // Clean Coral Red (Muted / Stopped)
-val StudioDangerDim = Color(0x26EF4444)       // 15% Soft Red Tint
-val StudioWarning = Color(0xFFF59E0B)         // Warm Amber
-val StudioWarningDim = Color(0x26F59E0B)
+val UberBlue = Color(0xFF276EF1)             // Uber primary action cobalt
+val UberBlueHover = Color(0xFF3E7FF5)        // Lighter interactive cobalt
+val UberBlueDim = Color(0x24276EF1)          // Tinted cobalt pill background
 
-// Surfaces & Backgrounds
-val StudioDarkBg = Color(0xFF0A0D14)         // Matte Obsidian Deep Background
-val StudioDark = Color(0xFF0F1420)           // Dark Slate Container
-val StudioSurface = Color(0xFF151C2B)        // Polished Card Surface
-val StudioSurfaceElevated = Color(0xFF1D263B) // Layered Control Surface
-val StudioBorder = Color(0xFF25314C)         // Crisp Subtle Border
-val StudioBorderSubtle = Color(0x33384966)   // Ghost Divider
+val UberEmerald = Color(0xFF06C167)          // Uber Eats connected / live emerald
+val UberEmeraldDim = Color(0x2406C167)       // Emerald pill background
 
-// Text & Typography Hierarchy
-val StudioTextPrimary = Color(0xFFF8FAFC)     // Crisp High-Contrast White
-val StudioTextSecondary = Color(0xFF94A3B8)   // Slate Grey
-val StudioTextMuted = Color(0xFF64748B)       // Subdued Steel
+val SwiggyOrange = Color(0xFFFC8019)         // Swiggy accent / highlight / badge
+val SwiggyOrangeDim = Color(0x24FC8019)      // Warm orange pill background
 
-// Backwards-Compatible Clean Aliases
-val CyberCyan = StudioPrimary
-val CyberCyanDim = StudioAccent
-val CyberBlue = StudioPrimaryHover
-val CyberGreen = StudioSuccess
-val CyberRed = StudioDanger
-val CyberAmber = StudioWarning
-val CyberPurple = Color(0xFF8B5CF6)
-val CyberBlack = StudioDarkBg
-val CyberDark = StudioDark
-val CyberDarkSurface = StudioDark
-val CyberSurface = StudioSurface
-val CyberSurfaceVariant = StudioSurfaceElevated
-val CyberBorder = StudioBorder
-val CyberTextPrimary = StudioTextPrimary
-val CyberTextSecondary = StudioTextSecondary
-val CyberTextMuted = StudioTextMuted
+val UberCrimson = Color(0xFFE11900)          // Critical / live stop / error red
+val UberCrimsonDim = Color(0x26E11900)       // Crimson tint background
 
+val SuperBorder = Color(0x1FFFFFFF)          // Crisp subtle hairline divider
+val SuperBorderSoft = Color(0x12FFFFFF)      // Whisper hairline divider
+
+val SuperTextPrimary = Color(0xFFFFFFFF)     // High-contrast crisp white
+val SuperTextSecondary = Color(0xFFA6ABB8)   // Muted slate secondary copy
+val SuperTextMuted = Color(0xFF6B7180)       // Subtle metadata caption
+
+// Unified Studio Tokens (mapped cleanly to the Super-App palette)
+val StudioPrimary = UberBlue
+val StudioPrimaryHover = UberBlueHover
+val StudioPrimaryDim = UberBlueDim
+
+val StudioAccent = SwiggyOrange
+val StudioSuccess = UberEmerald
+val StudioSuccessDim = UberEmeraldDim
+val StudioDanger = UberCrimson
+val StudioDangerDim = UberCrimsonDim
+val StudioWarning = SwiggyOrange
+val StudioWarningDim = SwiggyOrangeDim
+
+val StudioDarkBg = SuperCanvas
+val StudioDark = SuperRail
+val StudioSurface = SuperCard
+val StudioSurfaceElevated = SuperCardElevated
+val StudioBorder = SuperBorder
+val StudioBorderSubtle = SuperBorderSoft
+
+val StudioTextPrimary = SuperTextPrimary
+val StudioTextSecondary = SuperTextSecondary
+val StudioTextMuted = SuperTextMuted
+
+// Legacy Compatibility Aliases (preserved across existing screens & tests)
+val CyberCyan = UberBlue
+val CyberCyanDim = UberBlueDim
+val CyberBlue = UberBlueHover
+val CyberGreen = UberEmerald
+val CyberRed = UberCrimson
+val CyberAmber = SwiggyOrange
+val CyberPurple = Color(0xFF7B61FF)
+
+val CyberBlack = SuperCanvas
+val CyberDark = SuperRail
+val CyberDarkSurface = SuperCard
+val CyberSurface = SuperCard
+val CyberSurfaceVariant = SuperCardElevated
+val CyberBorder = SuperBorder
+
+val CyberTextPrimary = SuperTextPrimary
+val CyberTextSecondary = SuperTextSecondary
+val CyberTextMuted = SuperTextMuted

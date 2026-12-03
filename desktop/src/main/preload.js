@@ -44,6 +44,11 @@ contextBridge.exposeInMainWorld('dasmoAPI', {
         ipcRenderer.on('driver:status_change', handler);
         return () => ipcRenderer.removeListener('driver:status_change', handler);
     },
+    onAudioStatusChange: (callback) => {
+        const handler = (event, data) => callback(data);
+        ipcRenderer.on('driver:audio_status_change', handler);
+        return () => ipcRenderer.removeListener('driver:audio_status_change', handler);
+    },
 
     // Window Controls
     minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
