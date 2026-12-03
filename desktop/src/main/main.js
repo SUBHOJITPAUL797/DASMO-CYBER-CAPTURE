@@ -1,5 +1,5 @@
-const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, shell, clipboard, dialog } = require('electron');
-const { spawn, exec } = require('child_process');
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, shell, clipboard, dialog, screen } = require('electron');
+const { spawn, exec, execFile } = require('child_process');
 const path = require('path');
 const os = require('os');
 const fs = require('fs');
@@ -10,10 +10,37 @@ const { BackgroundRemovalManager } = require('./bg_manager');
 const { checkForDesktopUpdates } = require('./updater');
 const { WakeServer } = require('./wake_server');
 
-const gotTheLock = app.requestSingleInstanceLock();
-if (!gotTheLock) {
-    app.exit(0);
+function isSilentArgv(argvList) {
+    const args = argvList || [];
+    return args.some(a =>
+        a === '--hidden' ||
+        a === '--minimized' ||
+        a === '--background' ||
+        a.startsWith('--wake-ip=')
+    );
 }
+
+function sendLocalControlRequest(pathname, timeoutMs = 800) {
+    return new Promise((resolve) => {
+        const req = http.get({
+            host: '127.0.0.1',
+            port: 8089,
+            path: pathname,
+            timeout: timeoutMs
+        }, (res) => {
+            res.resume();
+            resolve(res.statusCode >= 200 && res.statusCode < 300);
+        });
+        req.on('error', () => resolve(false));
+        req.on('timeout', () => {
+            req.destroy();
+            resolve(false);
+        });
+    });
+}
+
+let gotTheLock = app.requestSingleInstanceLock();
+let wantMainWindowVisible = !isSilentArgv(process.argv);
 
 let mainWindow = null;
 let popoutWindow = null;
@@ -71,18 +98,11 @@ function flushPendingRendererMessages() {
     }
 }
 
-function isSilentArgv(argvList) {
-    const args = argvList || [];
-    return args.some(a =>
-        a === '--hidden' ||
-        a === '--minimized' ||
-        a === '--background' ||
-        a.startsWith('--wake-ip=')
-    );
-}
-
-function createMainWindow() {
-    const isHidden = isSilentArgv(process.argv);
+function createMainWindow(forceVisible = false) {
+    if (forceVisible) {
+        wantMainWindowVisible = true;
+    }
+    const shouldShow = forceVisible || wantMainWindowVisible;
     isRendererReady = false;
     mainWindow = new BrowserWindow({
         width: 1120,
@@ -91,7 +111,7 @@ function createMainWindow() {
         minHeight: 620,
         backgroundColor: '#0b0b0f',
         title: 'DASMO CYBER CAPTURE',
-        show: !isHidden,
+        show: shouldShow,
         icon: path.join(__dirname, '../renderer/assets/icon.png'),
         frame: false,
         titleBarStyle: 'hidden',
@@ -109,34 +129,100 @@ function createMainWindow() {
     mainWindow.webContents.once('did-finish-load', () => {
         isRendererReady = true;
         flushPendingRendererMessages();
+        if (wantMainWindowVisible) {
+            openAndFocusMainWindow();
+        }
     });
 
     mainWindow.once('ready-to-show', () => {
-        if (!isHidden) {
-            mainWindow.show();
+        if (wantMainWindowVisible) {
+            openAndFocusMainWindow();
         }
+    });
+
+    mainWindow.webContents.on('render-process-gone', () => {
+        const shouldReopen = wantMainWindowVisible;
+        try {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.destroy();
+            }
+        } catch (_) {}
+        mainWindow = null;
+        isRendererReady = false;
+        if (shouldReopen && !app.isQuitting) {
+            createMainWindow(true);
+        }
+    });
+
+    mainWindow.on('closed', () => {
+        mainWindow = null;
+        isRendererReady = false;
     });
 
     mainWindow.on('close', (event) => {
         if (!app.isQuitting) {
             event.preventDefault();
+            wantMainWindowVisible = false;
             mainWindow.hide();
         }
         return false;
     });
 }
 
+function ensureWindowOnVisibleDisplay(win) {
+    try {
+        const bounds = win.getBounds();
+        const displays = screen.getAllDisplays();
+        const intersectsAny = displays.some(d => {
+            const area = d.workArea;
+            return (
+                bounds.x < area.x + area.width - 40 &&
+                bounds.x + bounds.width > area.x + 40 &&
+                bounds.y < area.y + area.height - 40 &&
+                bounds.y + bounds.height > area.y + 40
+            );
+        });
+        if (!intersectsAny) {
+            win.center();
+        }
+    } catch (_) {}
+}
+
 function openAndFocusMainWindow() {
-    if (!mainWindow) {
-        createMainWindow();
-    } else {
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        if (!mainWindow.isVisible()) mainWindow.show();
-        mainWindow.focus();
+    wantMainWindowVisible = true;
+    if (!mainWindow || mainWindow.isDestroyed()) {
+        createMainWindow(true);
+        return;
+    }
+
+    try {
+        if (mainWindow.isMinimized()) {
+            mainWindow.restore();
+        }
+        ensureWindowOnVisibleDisplay(mainWindow);
+        mainWindow.setSkipTaskbar(false);
+        if (!mainWindow.isVisible()) {
+            mainWindow.show();
+        }
+        mainWindow.moveTop?.();
         mainWindow.setAlwaysOnTop(true);
-        mainWindow.show();
+        app.focus?.({ steal: true });
         mainWindow.focus();
-        mainWindow.setAlwaysOnTop(false);
+        setTimeout(() => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                try {
+                    mainWindow.setAlwaysOnTop(false);
+                    mainWindow.focus();
+                } catch (_) {}
+            }
+        }, 120);
+    } catch (e) {
+        console.warn('[Window Focus Warning]', e.message);
+        try {
+            mainWindow.destroy();
+        } catch (_) {}
+        mainWindow = null;
+        createMainWindow(true);
     }
 }
 
@@ -232,6 +318,10 @@ function createTray() {
     tray.setToolTip('DASMO CYBER CAPTURE // Wireless AirLink');
 
     updateTrayMenu();
+
+    tray.on('click', () => {
+        openAndFocusMainWindow();
+    });
 
     tray.on('double-click', () => {
         openAndFocusMainWindow();
@@ -449,7 +539,20 @@ function handleWakeArgsOrPendingFile(argvList) {
     } catch (_) {}
 }
 
-if (gotTheLock) {
+function startMainLifecycle() {
+    app.on('second-instance', (event, commandLine) => {
+        if (app.isReady()) {
+            handleWakeArgsOrPendingFile(commandLine);
+        }
+        if (isSilentArgv(commandLine)) {
+            return;
+        }
+        wantMainWindowVisible = true;
+        if (app.isReady()) {
+            openAndFocusMainWindow();
+        }
+    });
+
     app.whenReady().then(() => {
         const userDataDir = app.getPath('userData');
         discoveryEngine = new NetworkDiscoveryEngine(userDataDir);
@@ -464,13 +567,16 @@ if (gotTheLock) {
         createMainWindow();
         createTray();
 
-        // Auto-Wake Server: Listens on UDP 8089 and HTTP 8089 for phone Start Stream pulses
+        // Auto-Wake Server: Listens on UDP 8089 and HTTP 8089 for phone Start Stream pulses & local /show
         wakeServer = new WakeServer();
         wakeServer.on('wake', ({ phoneIp, port, phoneName, protocol }) => {
             console.log(`[Main] Silent background auto-connect triggered by ${phoneName} (${phoneIp}) via ${protocol}`);
             if (phoneIp) {
                 connectAndStartBridgesInMain(phoneIp, port || 8080, phoneName, true);
             }
+        });
+        wakeServer.on('show', () => {
+            openAndFocusMainWindow();
         });
         wakeServer.start();
 
@@ -518,15 +624,11 @@ if (gotTheLock) {
         discoveryEngine.startDiscovery();
 
         app.on('activate', () => {
-            if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
-        });
-
-        app.on('second-instance', (event, commandLine) => {
-            handleWakeArgsOrPendingFile(commandLine);
-            if (isSilentArgv(commandLine)) {
-                return;
+            if (!mainWindow || mainWindow.isDestroyed()) {
+                createMainWindow(true);
+            } else {
+                openAndFocusMainWindow();
             }
-            openAndFocusMainWindow();
         });
     });
 
@@ -544,6 +646,64 @@ if (gotTheLock) {
     app.on('window-all-closed', () => {
         // Keep app running in system tray on Windows
     });
+}
+
+async function resolveSecondaryLaunch() {
+    if (isSilentArgv(process.argv)) {
+        const wakeIpArg = (process.argv || []).find(a => a.startsWith('--wake-ip='));
+        if (wakeIpArg) {
+            const wakeIp = wakeIpArg.slice('--wake-ip='.length).trim();
+            const portArg = (process.argv || []).find(a => a.startsWith('--wake-port='));
+            const nameArg = (process.argv || []).find(a => a.startsWith('--wake-name='));
+            const port = portArg ? parseInt(portArg.slice('--wake-port='.length), 10) || 8080 : 8080;
+            const phoneName = nameArg ? nameArg.slice('--wake-name='.length).trim() : '';
+            await sendLocalControlRequest(
+                `/wake?phone_ip=${encodeURIComponent(wakeIp)}&port=${port}&phone_name=${encodeURIComponent(phoneName)}`,
+                800
+            );
+        }
+        app.exit(0);
+        return;
+    }
+
+    // Explicit user click to open UI: guarantee existing instance opens even across UIPI / early boot races
+    let shown = await sendLocalControlRequest('/show', 700);
+    if (!shown) {
+        await new Promise(r => setTimeout(r, 450));
+        shown = await sendLocalControlRequest('/show', 700);
+    }
+    if (shown) {
+        app.exit(0);
+        return;
+    }
+
+    // Retry lock briefly in case previous instance just exited
+    if (app.requestSingleInstanceLock()) {
+        gotTheLock = true;
+        wantMainWindowVisible = true;
+        startMainLifecycle();
+        return;
+    }
+
+    // Fallback: existing lock is held by a deadlocked/unresponsive zombie process with no working UI/HTTP server
+    execFile('taskkill.exe', ['/F', '/FI', `PID ne ${process.pid}`, '/IM', 'DASMO CYBER CAPTURE.exe'], { windowsHide: true }, () => {
+        setTimeout(() => {
+            if (app.requestSingleInstanceLock()) {
+                gotTheLock = true;
+                wantMainWindowVisible = true;
+                startMainLifecycle();
+            } else {
+                app.relaunch({ args: process.argv.slice(1).filter(a => !a.startsWith('--hidden') && !a.startsWith('--minimized')) });
+                app.exit(0);
+            }
+        }, 350);
+    });
+}
+
+if (gotTheLock) {
+    startMainLifecycle();
+} else {
+    resolveSecondaryLaunch();
 }
 
 // --- IPC Handlers ---

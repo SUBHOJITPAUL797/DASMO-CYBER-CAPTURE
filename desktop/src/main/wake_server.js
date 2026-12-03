@@ -81,19 +81,37 @@ class WakeServer extends EventEmitter {
                 }
 
                 const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-                if (urlObj.pathname === '/wake' || urlObj.pathname === '/open' || urlObj.pathname === '/ping') {
-                    const clientIp = (req.socket.remoteAddress || '').replace(/^.*:/, '');
+                const rawRemote = req.socket.remoteAddress || '';
+                const clientIp = rawRemote.replace(/^.*:/, '');
+                const isLoopback = rawRemote === '127.0.0.1' || rawRemote === '::ffff:127.0.0.1' || rawRemote === '::1' || clientIp === '127.0.0.1';
+
+                if (urlObj.pathname === '/show') {
+                    if (!isLoopback) {
+                        res.writeHead(403, { 'Content-Type': 'application/json' });
+                        res.end(JSON.stringify({ status: 'forbidden' }));
+                        return;
+                    }
+                    this.emit('show');
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({
+                        status: 'ok',
+                        shown: true,
+                        app: 'DASMO CYBER CAPTURE'
+                    }));
+                } else if (urlObj.pathname === '/wake' || urlObj.pathname === '/open' || urlObj.pathname === '/ping') {
                     const phoneIp = urlObj.searchParams.get('phone_ip') || clientIp;
                     const port = parseInt(urlObj.searchParams.get('port') || '8080', 10);
                     const phoneName = urlObj.searchParams.get('phone_name') || `DASMO Phone (${phoneIp})`;
 
-                    this._handleWake(phoneIp, port, phoneName, 'HTTP');
+                    if (urlObj.pathname !== '/ping') {
+                        this._handleWake(phoneIp, port, phoneName, 'HTTP');
+                    }
 
                     res.writeHead(200, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify({
                         status: 'ok',
                         app: 'DASMO CYBER CAPTURE',
-                        message: 'Desktop client awakened silently in background'
+                        message: 'Desktop client active silently in background'
                     }));
                 } else {
                     res.writeHead(404, { 'Content-Type': 'text/plain' });
