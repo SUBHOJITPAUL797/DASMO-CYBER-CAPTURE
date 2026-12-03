@@ -29,7 +29,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
 
         captureViewModel = androidx.lifecycle.ViewModelProvider(this)[CyberCaptureViewModel::class.java]
@@ -40,11 +39,20 @@ class MainActivity : ComponentActivity() {
                 val viewModel: CyberCaptureViewModel = captureViewModel
                 val authViewModel: CyberAuthViewModel = viewModel()
                 val config by viewModel.config.collectAsState()
+                val isStreaming by viewModel.isStreamingActive.collectAsState()
                 val pairedDevices by viewModel.pairedDevices.collectAsState()
                 val updateInfo by viewModel.appUpdateInfo.collectAsState()
                 val toastMessage by viewModel.toastMessage.collectAsState()
                 val downloadState by viewModel.downloadState.collectAsState()
                 val context = androidx.compose.ui.platform.LocalContext.current
+
+                androidx.compose.runtime.LaunchedEffect(isStreaming, config.isKeepScreenOn) {
+                    if (isStreaming && config.isKeepScreenOn) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
 
                 androidx.compose.runtime.LaunchedEffect(toastMessage) {
                     toastMessage?.let {
@@ -96,6 +104,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && ::captureViewModel.isInitialized && !captureViewModel.isStreamingActive.value) {
+            captureViewModel.ensureIdleResourcesStopped()
         }
     }
 }

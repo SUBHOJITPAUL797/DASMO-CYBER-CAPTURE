@@ -89,7 +89,11 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
         updateNetworkInfo()
         generatePairingQrCode()
         checkAppUpdates()
-        ensureServerStarted()
+        DasmoCaptureService.onStopRequested = {
+            viewModelScope.launch(Dispatchers.Main) {
+                stopCapture()
+            }
+        }
 
         viewModelScope.launch {
             audioEngine.connectedAudioDeviceName.collect { devName ->
@@ -188,10 +192,12 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
 
         if (cameraManager == null) {
             cameraManager = CyberCameraManager(getApplication()) { frameBytes ->
-                streamServer?.updateFrame(frameBytes)
+                if (_isStreamingActive.value) {
+                    streamServer?.updateFrame(frameBytes)
+                }
             }
         }
-        cameraManager?.startCamera(lifecycleOwner, previewView, _config.value)
+        cameraManager?.startCamera(lifecycleOwner, previewView, _config.value, streamingEnabled = _isStreamingActive.value)
     }
 
     fun ensureServerStarted() {
@@ -333,8 +339,11 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
         val app = getApplication<Application>()
         updateNetworkInfo()
 
-        // 1. Ensure Server is running
+        _isStreamingActive.value = true
+
+        // 1. Start Stream Server & enable CameraX frame analysis ONLY during active stream
         ensureServerStarted()
+        cameraManager?.setStreamingEnabled(currentLifecycleOwner, currentPreviewView, true)
 
         // 2. Start Audio Engine
         audioEngine.setGain(_config.value.micGain)
@@ -349,7 +358,7 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
             nsdBroadcaster.startBroadcasting(_config.value.serverPort)
         }
 
-        // 4. Start Foreground Service
+        // 4. Start Foreground Service (WakeLock + WifiLock kept only while actively streaming)
         try {
             val serviceIntent = Intent(app, DasmoCaptureService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -359,7 +368,6 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
             }
         } catch (_: Exception) {}
 
-        _isStreamingActive.value = true
         sessionStartTime = System.currentTimeMillis()
         startTelemetryLoop()
 
@@ -369,26 +377,40 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun stopCapture() {
-        if (!_isStreamingActive.value) return
+        val wasStreaming = _isStreamingActive.value
+        _isStreamingActive.value = false
 
         telemetryJob?.cancel()
-        // Server stays alive in standby mode so desktop client can stay connected/query status
+        telemetryJob = null
+
+        cameraManager?.setStreamingEnabled(currentLifecycleOwner, currentPreviewView, false)
         audioEngine.stopMicCapture()
         audioEngine.stopSpeakerPlayback()
         nsdBroadcaster.stopBroadcasting()
+
+        val oldServer = streamServer
+        streamServer = null
+        oldServer?.notifyStreamStoppedAndStop()
 
         val app = getApplication<Application>()
         try {
             app.stopService(Intent(app, DasmoCaptureService::class.java))
         } catch (_: Exception) {}
 
-        _isStreamingActive.value = false
-        _stats.value = _stats.value.copy(
-            isStreaming = false,
-            fps = 0f,
-            bitrateKbps = 0,
-            connectedClients = 0
-        )
+        if (wasStreaming || _stats.value.isStreaming) {
+            _stats.value = _stats.value.copy(
+                isStreaming = false,
+                fps = 0f,
+                bitrateKbps = 0,
+                connectedClients = 0,
+                uptimeSeconds = 0
+            )
+        }
+    }
+
+    fun ensureIdleResourcesStopped() {
+        if (_isStreamingActive.value) return
+        stopCapture()
     }
 
     private fun startTelemetryLoop() {
@@ -492,7 +514,7 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
     fun toggleSpeakerOutput() {
         val newSpeaker = !_config.value.isSpeakerEnabled
         _config.value = _config.value.copy(isSpeakerEnabled = newSpeaker)
-        if (newSpeaker) {
+        if (newSpeaker && _isStreamingActive.value) {
             audioEngine.initSpeakerPlayback(_config.value.audioRouting, _config.value.speakerVolume)
         } else {
             audioEngine.stopSpeakerPlayback()
@@ -501,14 +523,14 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
 
     fun setAudioRouting(routing: AudioRouting) {
         _config.value = _config.value.copy(audioRouting = routing)
-        if (_config.value.isSpeakerEnabled) {
+        if (_config.value.isSpeakerEnabled && _isStreamingActive.value) {
             audioEngine.setAudioRouting(routing)
         }
     }
 
     fun setSpeakerVolume(vol: Float) {
         _config.value = _config.value.copy(speakerVolume = vol)
-        if (_config.value.isSpeakerEnabled) {
+        if (_config.value.isSpeakerEnabled && _isStreamingActive.value) {
             audioEngine.setSpeakerVolume(vol)
         }
     }
@@ -691,6 +713,7 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
     }
 
     override fun onCleared() {
+        DasmoCaptureService.onStopRequested = null
         stopCapture()
         streamServer?.stop()
         streamServer = null

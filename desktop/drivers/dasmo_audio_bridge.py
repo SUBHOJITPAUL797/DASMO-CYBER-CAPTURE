@@ -490,6 +490,7 @@ class PhoneMicToPcReceiver:
                         )
                         host_api = p.get_host_api_info_by_index(d['hostApi'])['name']
                         print(f"[+] Connected Phone Mic -> '{d['name']}' [{host_api}] ({rate}Hz, {ch}ch)", flush=True)
+                        print(f"[DASMO_MIC_STATUS] ACTIVE {d['name']}", flush=True)
                         return stream, ch, rate
                     except Exception:
                         continue
@@ -529,6 +530,7 @@ class PhoneMicToPcReceiver:
                 print(f"[+] Found DASMO Virtual Audio Target Index: {cable_dev_index}", flush=True)
         else:
             print("[!] DASMO Virtual Microphone is not installed in Windows yet.", flush=True)
+            print("[DASMO_MIC_STATUS] MISSING_DRIVER", flush=True)
             print("[*] Open Desktop App -> Drivers -> Click '1-Click Setup Mic' so Win+H & apps see your phone mic.", flush=True)
 
         # 1. Try WebSocket microphone stream first (dedicated /ws/mic channel)

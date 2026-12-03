@@ -68,6 +68,7 @@ class HardwareDriverBridge extends EventEmitter {
         this.currentDeviceIp = null;
         this.currentAudioIp = null;
         this.status = 'idle'; // idle | launching | running | error
+        this.micMissing = false;
         this.pythonPath = resolvePythonExecutable();
     }
 
@@ -110,9 +111,9 @@ class HardwareDriverBridge extends EventEmitter {
                     "    import sounddevice as sd",
                     "    for d in sd.query_devices():",
                     "        n = d.get('name', '').lower()",
-                    "        if any(k in n for k in ['cable', 'dasmo', 'vb-audio']):",
+                    "        if any(k in n for k in ['cable', 'dasmo', 'vb-audio']) and d.get('max_input_channels', 0) > 0:",
                     "            has_mic = True",
-                    "            if d.get('max_input_channels', 0) > 0 and not mic_name:",
+                    "            if not mic_name:",
                     "                mic_name = d.get('name', '')",
                     "except Exception:",
                     "    pass",
@@ -283,6 +284,27 @@ class HardwareDriverBridge extends EventEmitter {
         return false;
     }
 
+    ensureVirtualMicAsDefault() {
+        const psScript = [
+            '$capId = $null',
+            "Get-ChildItem 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Capture' -ErrorAction SilentlyContinue | ForEach-Object {",
+            '  if ($capId) { return }',
+            '  $st = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DeviceState',
+            '  if ($st -ne 1) { return }',
+            "  $pp = Join-Path $_.PSPath 'Properties'",
+            '  $p = Get-ItemProperty $pp -ErrorAction SilentlyContinue',
+            "  $d = [string]$p.'{a45c254e-df1c-4efd-8020-67d146a850e0},2'",
+            "  $n = [string]$p.'{b3f8fa53-0004-438e-9002-2d4f3136ac5e},2'",
+            "  if ($d -like '*CABLE*' -or $d -like '*DASMO*' -or $n -like '*VB-Audio*' -or $n -like '*DASMO*') { $capId = \"{0.0.1.00000000}.$($_.PSChildName)\" }",
+            '}',
+            'if ($capId) {',
+            '  Add-Type -TypeDefinition \'using System; using System.Runtime.InteropServices; [ComImport, Guid("870af99c-171d-4f9e-af0d-e63df40c2bc9")] internal class _PC {} [Guid("f8679f50-850a-41cf-9c72-430f290290c8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] internal interface IPolicyConfig { [PreserveSig] int A(); [PreserveSig] int B(); [PreserveSig] int C(); [PreserveSig] int D(); [PreserveSig] int E(); [PreserveSig] int F(); [PreserveSig] int G(); [PreserveSig] int H(); [PreserveSig] int I(); [PreserveSig] int J(); [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role); [PreserveSig] int K(); } public class DasmoP { public static void Set(string id) { var p = (IPolicyConfig)(new _PC()); p.SetDefaultEndpoint(id, 0); p.SetDefaultEndpoint(id, 1); p.SetDefaultEndpoint(id, 2); } }\' -ErrorAction SilentlyContinue',
+            '  try { [DasmoP]::Set($capId) } catch {}',
+            '}'
+        ].join('; ');
+        execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', psScript], { windowsHide: true }, () => {});
+    }
+
     startAudioBridge(phoneIp) {
         if (this.audioProcess && this.currentAudioIp === phoneIp) {
             return;
@@ -291,6 +313,9 @@ class HardwareDriverBridge extends EventEmitter {
             this.stopAudioBridge();
         }
         this.currentAudioIp = phoneIp;
+        this.micMissing = false;
+
+        this.ensureVirtualMicAsDefault();
 
         this.pythonPath = resolvePythonExecutable();
         const scriptPath = getDriverScriptPath('dasmo_audio_bridge.py');
@@ -303,7 +328,16 @@ class HardwareDriverBridge extends EventEmitter {
             });
 
             this.audioProcess.stdout.on('data', (d) => {
-                console.log('[Audio Bridge]', d.toString());
+                const text = d.toString();
+                console.log('[Audio Bridge]', text);
+                if (text.includes('[DASMO_MIC_STATUS] MISSING_DRIVER')) {
+                    this.micMissing = true;
+                    this.emit('audio_status_change', { isAudioActive: true, micMissing: true, deviceIp: phoneIp });
+                } else if (text.includes('[DASMO_MIC_STATUS] ACTIVE')) {
+                    this.micMissing = false;
+                    this.ensureVirtualMicAsDefault();
+                    this.emit('audio_status_change', { isAudioActive: true, micMissing: false, deviceIp: phoneIp });
+                }
             });
 
             this.audioProcess.stderr.on('data', (d) => {
@@ -342,6 +376,7 @@ class HardwareDriverBridge extends EventEmitter {
         return {
             isActive: this.isActive,
             isAudioActive: !!this.audioProcess,
+            micMissing: this.micMissing,
             status: this.status,
             deviceIp: this.currentDeviceIp
         };

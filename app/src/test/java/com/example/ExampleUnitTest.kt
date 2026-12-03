@@ -27,6 +27,20 @@ class ExampleUnitTest {
     assertTrue(config.isSpeakerEnabled)
     assertEquals(com.example.model.AudioRouting.AUTO, config.audioRouting)
     assertEquals(8080, config.serverPort)
+    assertFalse(config.autoStartCapture)
+  }
+
+  @Test
+  fun `test CyberStreamServer ignores frames when stopped`() {
+    val server = com.example.network.CyberStreamServer(
+      port = 0,
+      onRemoteControlAction = { _, _ -> },
+      onSpeakerPcmReceived = { _, _, _ -> }
+    )
+    server.updateFrame(byteArrayOf(1, 2, 3))
+    server.notifyStreamStoppedAndStop()
+    assertEquals(0, server.connectedClientsFlow.value)
+    assertEquals(0, server.bitrateKbpsFlow.value)
   }
 
   @Test

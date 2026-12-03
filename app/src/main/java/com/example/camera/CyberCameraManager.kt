@@ -52,6 +52,8 @@ class CyberCameraManager(
 
     @Volatile
     private var currentConfig = CyberConfig()
+    @Volatile
+    private var isStreamingEnabled = false
     private val frameCount = AtomicLong(0)
     private var lastFpsUpdateTime = System.currentTimeMillis()
     private var framesSinceLastUpdate = 0
@@ -73,9 +75,11 @@ class CyberCameraManager(
     fun startCamera(
         lifecycleOwner: LifecycleOwner,
         previewView: PreviewView? = null,
-        config: CyberConfig
+        config: CyberConfig,
+        streamingEnabled: Boolean = false
     ) {
         currentConfig = config
+        isStreamingEnabled = streamingEnabled
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener({
             try {
@@ -85,6 +89,39 @@ class CyberCameraManager(
                 Log.e("CyberCameraManager", "Use case binding failed", e)
             }
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    fun setStreamingEnabled(
+        lifecycleOwner: LifecycleOwner?,
+        previewView: PreviewView?,
+        enabled: Boolean
+    ) {
+        if (isStreamingEnabled == enabled) return
+        isStreamingEnabled = enabled
+        if (!enabled) {
+            lastRealJpegBytes = null
+            nv21Raw = null
+            nv21Rotated = null
+            _measuredFps.value = 0f
+            framesSinceLastUpdate = 0
+        }
+        if (lifecycleOwner != null && cameraProvider != null) {
+            ContextCompat.getMainExecutor(context).execute {
+                try {
+                    bindCameraUseCases(lifecycleOwner, previewView)
+                } catch (e: Exception) {
+                    Log.w("CyberCameraManager", "Failed to rebind camera for streaming=$enabled", e)
+                }
+            }
+        }
+    }
+
+    fun unbindAll() {
+        ContextCompat.getMainExecutor(context).execute {
+            try {
+                cameraProvider?.unbindAll()
+            } catch (_: Exception) {}
+        }
     }
 
     private fun getBestFpsRange(cameraSelector: CameraSelector): Range<Int> {
@@ -177,22 +214,26 @@ class CyberCameraManager(
             preview?.setSurfaceProvider(it.surfaceProvider)
         }
 
-        // ImageAnalysis does NOT get Camera2Interop — it inherits FPS lock from Preview's CaptureSession
-        imageAnalysis = ImageAnalysis.Builder()
-            .setResolutionSelector(resolutionSelector)
-            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-            .build()
+        if (isStreamingEnabled) {
+            // ImageAnalysis does NOT get Camera2Interop — it inherits FPS lock from Preview's CaptureSession
+            imageAnalysis = ImageAnalysis.Builder()
+                .setResolutionSelector(resolutionSelector)
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                .build()
 
-        imageAnalysis?.setAnalyzer(analysisExecutor) { imageProxy ->
-            try {
-                if (currentConfig.isVideoPaused) {
-                    val frozen = lastRealJpegBytes
-                    if (frozen != null) {
-                        onNewFrameAvailable(frozen)
+            imageAnalysis?.setAnalyzer(analysisExecutor) { imageProxy ->
+                try {
+                    if (!isStreamingEnabled) {
+                        return@setAnalyzer
                     }
-                    return@setAnalyzer
-                }
+                    if (currentConfig.isVideoPaused) {
+                        val frozen = lastRealJpegBytes
+                        if (frozen != null) {
+                            onNewFrameAvailable(frozen)
+                        }
+                        return@setAnalyzer
+                    }
 
                 val width = imageProxy.width
                 val height = imageProxy.height
@@ -265,20 +306,32 @@ class CyberCameraManager(
                     framesSinceLastUpdate = 0
                     lastFpsUpdateTime = now
                 }
-            } catch (e: Exception) {
-                Log.w("CyberCameraManager", "Error processing camera frame", e)
-            } finally {
-                imageProxy.close()
+                } catch (e: Exception) {
+                    Log.w("CyberCameraManager", "Error processing camera frame", e)
+                } finally {
+                    imageProxy.close()
+                }
             }
+        } else {
+            imageAnalysis = null
         }
 
         try {
-            camera = provider.bindToLifecycle(
-                lifecycleOwner,
-                cameraSelector,
-                preview,
-                imageAnalysis
-            )
+            val activeAnalysis = imageAnalysis
+            camera = if (isStreamingEnabled && activeAnalysis != null) {
+                provider.bindToLifecycle(
+                    lifecycleOwner,
+                    cameraSelector,
+                    preview,
+                    activeAnalysis
+                )
+            } else {
+                provider.bindToLifecycle(
+                    lifecycleOwner,
+                    cameraSelector,
+                    preview
+                )
+            }
 
             setTorch(currentConfig.isTorchOn)
             setZoom(currentConfig.zoomFactor)

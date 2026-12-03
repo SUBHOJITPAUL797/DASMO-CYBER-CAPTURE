@@ -45,6 +45,7 @@ class CyberStreamServer(
     private val activeMjpegChannels = ConcurrentHashMap<OutputStream, Channel<ByteArray>>()
     private val activeWsChannels = ConcurrentHashMap<OutputStream, Channel<ByteArray>>()
     private val activeAudioStreams = CopyOnWriteArrayList<OutputStream>()
+    private val activeClientSockets = CopyOnWriteArrayList<Socket>()
 
     // Track unique connected PC host IPs across all media & telemetry channels
     private val activeMjpegClientIps = ConcurrentHashMap<OutputStream, String>()
@@ -68,6 +69,7 @@ class CyberStreamServer(
     private var lastBitrateCalcTime = System.currentTimeMillis()
 
     fun updateFrame(jpegBytes: ByteArray) {
+        if (!isRunning.get() || jpegBytes.isEmpty()) return
         latestJpegFrame = jpegBytes
 
         // Broadcast non-blocking to all active MJPEG stream clients (drops old frames on overflow)
@@ -126,6 +128,7 @@ class CyberStreamServer(
 
     private suspend fun handleClient(socket: Socket) {
         withContext(Dispatchers.IO) {
+            activeClientSockets.add(socket)
             try {
                 socket.tcpNoDelay = true
                 socket.sendBufferSize = 262144   // 256KB — HD JPEG frames are 40-80KB; 64KB caused backpressure
@@ -218,6 +221,12 @@ class CyberStreamServer(
                             try {
                                 while (socket.isConnected && !socket.isClosed && isRunning.get()) {
                                     val frame = wsChannel.receiveCatching().getOrNull() ?: break
+                                    if (frame.isEmpty()) {
+                                        try {
+                                            sendWsTextFrame(outputStream, """{"event":"stream_stopped"}""")
+                                        } catch (_: Exception) {}
+                                        break
+                                    }
                                     sendWsBinaryFrame(outputStream, frame)
                                     val bytes = frame.size.toLong()
                                     totalBytesSent.addAndGet(bytes)
@@ -293,6 +302,12 @@ class CyberStreamServer(
                             try {
                                 while (socket.isConnected && !socket.isClosed && isRunning.get()) {
                                     val frame = wsChannel.receiveCatching().getOrNull() ?: break
+                                    if (frame.isEmpty()) {
+                                        try {
+                                            sendWsTextFrame(outputStream, """{"event":"stream_stopped"}""")
+                                        } catch (_: Exception) {}
+                                        break
+                                    }
                                     sendWsBinaryFrame(outputStream, frame)
                                 }
                             } finally {
@@ -422,7 +437,7 @@ class CyberStreamServer(
                         val activeChannelsTotal = activeMjpegChannels.size + activeWsChannels.size + activeAudioStreams.size + activeSpeakerClientIps.size
                         val json = (telemetryProvider?.invoke() ?: JSONObject()).apply {
                             put("app", "DASMO CYBER CAPTURE")
-                            put("version", "1.7.3")
+                            put("version", "1.7.4")
                             put("clients", connectedClientsCount.get())
                             put("active_channels", activeChannelsTotal)
                             put("bitrate_kbps", _bitrateKbpsFlow.value)
@@ -595,6 +610,7 @@ class CyberStreamServer(
                         socket.close()
                     }
                 } catch (_: Exception) {}
+                activeClientSockets.remove(socket)
             }
         }
     }
@@ -669,18 +685,19 @@ class CyberStreamServer(
         _connectedClientsFlow.value = count
     }
 
-    private fun sendWsBinaryFrame(out: OutputStream, frame: ByteArray) {
-        val len = frame.size
+    private fun sendWsFrame(out: OutputStream, opcode: Int, payload: ByteArray) {
+        val finOpcode = (0x80 or (opcode and 0x0F)).toByte()
+        val len = payload.size
         val header = when {
-            len < 126 -> byteArrayOf(0x82.toByte(), len.toByte())
+            len < 126 -> byteArrayOf(finOpcode, len.toByte())
             len <= 65535 -> byteArrayOf(
-                0x82.toByte(),
+                finOpcode,
                 126.toByte(),
                 ((len ushr 8) and 0xFF).toByte(),
                 (len and 0xFF).toByte()
             )
             else -> byteArrayOf(
-                0x82.toByte(),
+                finOpcode,
                 127.toByte(),
                 0, 0, 0, 0,
                 ((len ushr 24) and 0xFF).toByte(),
@@ -690,8 +707,16 @@ class CyberStreamServer(
             )
         }
         out.write(header)
-        out.write(frame)
+        out.write(payload)
         out.flush()
+    }
+
+    private fun sendWsBinaryFrame(out: OutputStream, frame: ByteArray) {
+        sendWsFrame(out, 0x02, frame)
+    }
+
+    private fun sendWsTextFrame(out: OutputStream, text: String) {
+        sendWsFrame(out, 0x01, text.toByteArray(Charsets.UTF_8))
     }
 
     private inner class WebSocketBinaryOutputStream(private val rawOut: OutputStream) : OutputStream() {
@@ -777,8 +802,36 @@ class CyberStreamServer(
         }
     }
 
+    fun notifyStreamStoppedAndStop() {
+        if (activeWsChannels.isEmpty()) {
+            stop()
+            return
+        }
+        try {
+            serverSocket?.close()
+        } catch (_: Exception) {}
+        serverSocket = null
+
+        activeWsChannels.values.forEach { ch ->
+            try { ch.trySend(ByteArray(0)) } catch (_: Exception) {}
+        }
+
+        Thread({
+            try { Thread.sleep(45) } catch (_: InterruptedException) {}
+            stop()
+        }, "CyberStreamStop").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     fun stop() {
         isRunning.set(false)
+        latestJpegFrame = null
+        _bitrateKbpsFlow.value = 0
+        bytesInLastSecond.set(0)
+        isSpeakerFeedActive.set(false)
+
         try {
             serverSocket?.close()
         } catch (_: Exception) {}
@@ -797,9 +850,19 @@ class CyberStreamServer(
         }
         activeWsChannels.clear()
         activeWsClientIps.clear()
+
+        activeAudioStreams.forEach { stream ->
+            try { stream.close() } catch (_: Exception) {}
+        }
+        activeAudioStreams.clear()
         activeAudioClientIps.clear()
         activeSpeakerClientIps.clear()
         telemetryClients.clear()
+
+        activeClientSockets.forEach { sock ->
+            try { sock.close() } catch (_: Exception) {}
+        }
+        activeClientSockets.clear()
 
         updateClientCount()
         serverJob?.cancel()

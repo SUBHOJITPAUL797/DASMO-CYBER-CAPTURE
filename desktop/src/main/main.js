@@ -741,7 +741,26 @@ ipcMain.handle('driver:install-deps', async () => {
 });
 
 ipcMain.handle('driver:install-audio', () => {
+    const ps1Path = getDriverScriptPath('setup_dasmo_virtual_mic.ps1');
     const batPath = getDriverScriptPath('setup_dasmo_virtual_mic.bat');
+    if (fs.existsSync(ps1Path)) {
+        return new Promise((resolve) => {
+            const innerArgs = `-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \\"${ps1Path}\\" -Silent`;
+            exec(
+                `powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process powershell.exe -ArgumentList '${innerArgs}' -Verb RunAs -Wait"`,
+                { windowsHide: true },
+                (err) => {
+                    if (err) {
+                        console.warn('[Setup DASMO Virtual Audio]', err);
+                        resolve({ success: false, message: err.message });
+                    } else {
+                        driverBridge?.ensureVirtualMicAsDefault?.();
+                        resolve({ success: true, message: 'DASMO Virtual Microphone installed & configured!' });
+                    }
+                }
+            );
+        });
+    }
     if (fs.existsSync(batPath)) {
         exec(`powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '${batPath}' -Verb RunAs"`, (err) => {
             if (err) console.warn('[Setup DASMO Virtual Audio]', err);

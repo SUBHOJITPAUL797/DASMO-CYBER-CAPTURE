@@ -11,9 +11,24 @@ param (
     [switch]$Silent
 )
 
+# Force 64-bit PowerShell on 64-bit Windows so driver store, PnP, and MMDevices registry writes work reliably
+if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    $sysNativePs = Join-Path $env:WINDIR "SysNative\WindowsPowerShell\v1.0\powershell.exe"
+    if (Test-Path $sysNativePs) {
+        $argList = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+        if ($Uninstall) { $argList += " -Uninstall" }
+        if ($Silent) { $argList += " -Silent" }
+        $proc64 = Start-Process -FilePath $sysNativePs -ArgumentList $argList -Wait -PassThru -WindowStyle Hidden
+        exit $proc64.ExitCode
+    }
+}
+
 # Ensure running as Administrator
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
+    if ($Silent) {
+        exit 1
+    }
     Write-Host "[*] Requesting Administrator elevation to install/configure DASMO Virtual Audio..." -ForegroundColor Yellow
     $argList = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
     if ($Uninstall) { $argList += " -Uninstall" }
@@ -23,10 +38,13 @@ if (-not $isAdmin) {
 }
 
 $scriptDir = Split-Path -Parent $PSCommandPath
-$vbcableSetup = Join-Path $scriptDir "VBCABLE_Setup_x64.exe"
+$is64Os = [Environment]::Is64BitOperatingSystem
+$vbcableSetup = if ($is64Os) { Join-Path $scriptDir "VBCABLE_Setup_x64.exe" } else { Join-Path $scriptDir "VBCABLE_Setup.exe" }
 if (-not (Test-Path $vbcableSetup)) {
-    $vbcableSetup = "C:\Program Files\VB\CABLE\VBCABLE_Setup_x64.exe"
+    $vbcableSetup = if ($is64Os) { "C:\Program Files\VB\CABLE\VBCABLE_Setup_x64.exe" } else { "C:\Program Files\VB\CABLE\VBCABLE_Setup.exe" }
 }
+$infPath = if ($is64Os) { Join-Path $scriptDir "vbMmeCable64_win7.inf" } else { Join-Path $scriptDir "vbMmeCable_win7.inf" }
+$catPath = if ($is64Os) { Join-Path $scriptDir "vbaudio_cable64_win7.cat" } else { Join-Path $scriptDir "vbaudio_cable_win7.cat" }
 
 if ($Uninstall) {
     Write-Host "[*] Removing DASMO Virtual Audio Hardware..." -ForegroundColor Yellow
@@ -69,32 +87,58 @@ try {
 if (-not $hasAudioDevice) {
     Write-Host "[*] Registering DASMO Virtual Audio kernel device..." -ForegroundColor Cyan
 
+    # Trust Authenticode publisher certificate cleanly so silentPnP / VBCABLE_Setup never prompts or fails
+    try {
+        $sigSource = if (Test-Path $catPath) { $catPath } elseif (Test-Path $vbcableSetup) { $vbcableSetup } else { $null }
+        if ($sigSource) {
+            $sig = Get-AuthenticodeSignature $sigSource -ErrorAction SilentlyContinue
+            if ($sig -and $sig.SignerCertificate) {
+                $tp = $sig.SignerCertificate.Thumbprint
+                $existingCert = Get-ChildItem Cert:\LocalMachine\TrustedPublisher -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq $tp }
+                if (-not $existingCert) {
+                    $store = New-Object System.Security.Cryptography.X509Certificates.X509Store("TrustedPublisher", "LocalMachine")
+                    $store.Open("ReadWrite")
+                    $store.Add($sig.SignerCertificate)
+                    $store.Close()
+                }
+            }
+        }
+    } catch {}
+
     # Stage inf in driver store
-    $infPath = Join-Path $scriptDir "vbMmeCable64_win7.inf"
-    if (Test-Path $infPath) {
+    if ($infPath -and (Test-Path $infPath)) {
         & pnputil /add-driver $infPath /install 2>&1 | Out-Null
     }
 
-    # Run installer in its directory with -i -h
+    # Run installer in its directory with -i -h and bounded wait so silent MSI never hangs
     if (Test-Path $vbcableSetup) {
-        Start-Process $vbcableSetup -ArgumentList "-i -h" -WorkingDirectory $scriptDir -Wait
+        try {
+            $setupProc = Start-Process -FilePath $vbcableSetup -ArgumentList "-i -h" -WorkingDirectory $scriptDir -WindowStyle Hidden -PassThru
+            if ($setupProc) {
+                $exited = $setupProc.WaitForExit(25000)
+                if (-not $exited -and -not $setupProc.HasExited) {
+                    Stop-Process -Id $setupProc.Id -Force -ErrorAction SilentlyContinue
+                }
+            }
+        } catch {}
         Start-Sleep -Seconds 3
     }
 
-    # Verify if installed, if not, launch interactive installer
+    # Interactive fallback ONLY when user launched manually (never inside silent MSI install)
     $devCheck = Get-PnpDevice -Class "MEDIA" -ErrorAction SilentlyContinue | Where-Object {
         $_.FriendlyName -like "*CABLE*" -or $_.FriendlyName -like "*DASMO*" -or $_.InstanceId -like "*VBAudioVACWDM*"
     }
-    if (-not $devCheck -and (Test-Path $vbcableSetup)) {
+    if (-not $Silent -and -not $devCheck -and (Test-Path $vbcableSetup)) {
         Write-Host "[*] Launching driver installer wizard (click 'Install Driver')..." -ForegroundColor Yellow
         Start-Process $vbcableSetup -ArgumentList "-i" -WorkingDirectory $scriptDir -Wait
         Start-Sleep -Seconds 3
     }
 }
 
-# Restart Windows Audio Service so MMDevice populates the new endpoints
+# Restart Windows Audio Services so MMDevice populates the new endpoints
+Restart-Service AudioEndpointBuilder -Force -ErrorAction SilentlyContinue
 Restart-Service AudioSrv -Force -ErrorAction SilentlyContinue
-Start-Sleep -Seconds 2
+Start-Sleep -Seconds 3
 
 # 3. DEFINE COM INTERFACE FOR SETTING WINDOWS DEFAULT RECORDING & PRESERVING SPEAKERS
 $typeDefinition = @"
@@ -277,13 +321,14 @@ Apply-DasmoBrandingAndDefaults | Out-Null
 
 # 7. ENSURE WINDOWS MICROPHONE PRIVACY CONSENT IS ALLOWED
 try {
-    $consentPathUser = "HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
-    if (Test-Path $consentPathUser) {
-        Set-ItemProperty -Path $consentPathUser -Name "Value" -Value "Allow" -Force -ErrorAction SilentlyContinue
-    }
-    $consentPathSystem = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
-    if (Test-Path $consentPathSystem) {
-        Set-ItemProperty -Path $consentPathSystem -Name "Value" -Value "Allow" -Force -ErrorAction SilentlyContinue
+    foreach ($cp in @(
+        "HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
+        "HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged",
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+    )) {
+        if (Test-Path $cp) {
+            Set-ItemProperty -Path $cp -Name "Value" -Value "Allow" -Force -ErrorAction SilentlyContinue
+        }
     }
 } catch {}
 
@@ -299,10 +344,14 @@ try {
     }
 } catch {}
 
-# 8. RESTART WINDOWS AUDIO SERVICE & RE-APPLY BRANDING SO ENDPOINTS STICK
+# 8. RESTART WINDOWS AUDIO SERVICE & WAIT UP TO 5s FOR ENDPOINTS SO BRANDING & DEFAULT MIC STICK
 Restart-Service AudioSrv -Force -ErrorAction SilentlyContinue
-Start-Sleep -Seconds 2
-$finalCap = Apply-DasmoBrandingAndDefaults
+$finalCap = $null
+for ($attempt = 0; $attempt -lt 10; $attempt++) {
+    Start-Sleep -Milliseconds 500
+    $finalCap = Apply-DasmoBrandingAndDefaults
+    if ($finalCap) { break }
+}
 
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host "  DASMO CYBER CAPTURE HARDWARE CONFIGURED SUCCESSFULLY!    " -ForegroundColor Cyan

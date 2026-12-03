@@ -37,6 +37,7 @@ class DasmoCaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP_SERVICE) {
+            onStopRequested?.invoke()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -55,7 +56,16 @@ class DasmoCaptureService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        onStopRequested?.invoke()
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {}
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     fun updateNotificationText(status: String) {
@@ -148,5 +158,7 @@ class DasmoCaptureService : Service() {
         const val CHANNEL_ID = "dasmo_capture_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_STOP_SERVICE = "com.example.action.STOP_CAPTURE"
+        @Volatile
+        var onStopRequested: (() -> Unit)? = null
     }
 }

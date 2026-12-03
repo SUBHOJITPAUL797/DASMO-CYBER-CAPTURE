@@ -76,7 +76,7 @@ data class CyberConfig(
     val serverPort: Int = 8080,
     val isKeepScreenOn: Boolean = true,
     val isWakeLockEnabled: Boolean = true,
-    val autoStartCapture: Boolean = true,
+    val autoStartCapture: Boolean = false,
     val mDnsDiscoveryEnabled: Boolean = true,
     val jpegQuality: Int = 70
 )

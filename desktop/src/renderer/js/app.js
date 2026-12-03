@@ -1,4 +1,4 @@
-// DASMO CYBER CAPTURE // AirLink Studio Desktop Controller (v1.7.3)
+// DASMO CYBER CAPTURE // AirLink Studio Desktop Controller (v1.7.4)
 let activeDevice = null;
 let isVideoPaused = false;
 let isMicMuted = false;
@@ -102,7 +102,7 @@ function initWebcamBgControls() {
 }
 
 // ==============================================================================
-// STUDIO AI PHOTO CAPTURE & MATTING CONTROLLER (v1.7.3)
+// STUDIO AI PHOTO CAPTURE & MATTING CONTROLLER (v1.7.4)
 // ==============================================================================
 
 function renderStudioCanvas() {
@@ -518,6 +518,10 @@ function initDeviceDiscovery() {
 
         window.dasmoAPI.onAudioStatusChange?.((data) => {
             updateAudioRelayUI(data && data.isAudioActive);
+            const micBanner = document.getElementById('micMissingBanner');
+            if (micBanner && data && typeof data.micMissing === 'boolean') {
+                micBanner.style.display = data.micMissing ? 'flex' : 'none';
+            }
         });
 
         window.dasmoAPI.onPhoneWake?.((wakeInfo) => {
@@ -747,6 +751,32 @@ async function renderDiscoveredDevices() {
     });
 }
 
+function handlePhoneStreamStopped() {
+    if (!activeDevice) return;
+    activeDevice = null;
+    isReconnecting = false;
+    consecutiveFailures = 0;
+    if (statusPollInterval) {
+        clearInterval(statusPollInterval);
+        statusPollInterval = null;
+    }
+    document.getElementById('reconnectOverlay')?.remove();
+
+    streamViewer?.stop();
+    window.dasmoAPI?.stopVirtualCamera?.();
+    window.dasmoAPI?.stopAudioBridge?.();
+    window.dasmoAPI?.setActiveDevice?.(null);
+
+    updateVirtualCamUI(false);
+    updateAudioRelayUI(false);
+    if (domCache.livePill) domCache.livePill.className = 'live-indicator live-off';
+    if (domCache.pulseDot) domCache.pulseDot.style.background = 'var(--text-muted)';
+    setTextIfChanged(domCache.txtLiveStatus, 'Ready to Pair');
+    setTextIfChanged(domCache.activePhoneName, 'Waiting for phone');
+    setTextIfChanged(domCache.activePhoneIp, 'Tap Start in phone app');
+    renderDiscoveredDevices();
+}
+
 function connectToDevice(device, options = {}) {
     activeDevice = device;
     isReconnecting = false;
@@ -878,18 +908,33 @@ function initHardwareControls() {
 
     domCache.btnStartDriver?.addEventListener('click', toggleVirtualCameraDriver);
 
-    // Quick Win+H Mic button on Dashboard
-    document.getElementById('btnQuickSetupMic')?.addEventListener('click', async () => {
-        const lbl = document.getElementById('lblQuickSetupMic');
-        if (lbl) setTextIfChanged(lbl, 'Launching Setup (Check UAC Prompt)...');
+    // Quick Win+H Mic button on Dashboard & Top Alert Banner
+    async function runAudioDriverInstallUi(lblEl, resetText) {
+        if (lblEl) setTextIfChanged(lblEl, 'Launching Setup (Approve UAC Prompt)...');
         try {
-            await window.dasmoAPI?.installAudioDriver();
-            if (lbl) setTextIfChanged(lbl, '✓ Setup Launched — Checking Windows...');
+            const res = await window.dasmoAPI?.installAudioDriver();
+            if (res && res.success) {
+                if (lblEl) setTextIfChanged(lblEl, '✓ Virtual Mic Installed — Refreshing...');
+            } else {
+                if (lblEl) setTextIfChanged(lblEl, resetText);
+            }
         } catch (_) {
-            if (lbl) setTextIfChanged(lbl, 'Error Launching Setup');
+            if (lblEl) setTextIfChanged(lblEl, 'Error Launching Setup');
         }
-        setTimeout(checkDriverEnv, 5000);
-        setTimeout(checkDriverEnv, 12000);
+        await checkDriverEnv();
+        if (activeDevice) {
+            const addr = `${activeDevice.ip}:${activeDevice.port}`;
+            window.dasmoAPI?.stopAudioBridge?.();
+            setTimeout(() => window.dasmoAPI?.startAudioBridge?.(addr), 350);
+        }
+    }
+
+    document.getElementById('btnQuickSetupMic')?.addEventListener('click', () => {
+        runAudioDriverInstallUi(document.getElementById('lblQuickSetupMic'), 'Install Phone Mic Driver for Win+H (1-Click Setup)');
+    });
+
+    document.getElementById('btnBannerSetupMic')?.addEventListener('click', () => {
+        runAudioDriverInstallUi(document.getElementById('lblBannerSetupMic'), 'Enable Phone Mic in Windows');
     });
 
     // Single clean listener per driver button in Drivers tab (prevents duplicate UAC prompts)
@@ -1032,6 +1077,11 @@ function startStatusPolling() {
                 const rawText = await res.text();
                 const data = parseTelemetrySafe(rawText);
                 consecutiveFailures = 0;
+
+                if (data.is_streaming === false) {
+                    handlePhoneStreamStopped();
+                    return;
+                }
 
                 if (isReconnecting) {
                     isReconnecting = false;
@@ -1243,6 +1293,11 @@ async function checkDriverEnv() {
             quickMicBtn.style.color = 'var(--swiggy-orange)';
         }
     }
+
+    const micBanner = document.getElementById('micMissingBanner');
+    if (micBanner) {
+        micBanner.style.display = env.hasMicDriver ? 'none' : 'flex';
+    }
 }
 
 function toggleVirtualCameraDriver() {
@@ -1309,7 +1364,7 @@ async function checkDesktopUpdates(isManual = false) {
 
     try {
         const updateInfo = await window.dasmoAPI.checkForUpdates();
-        const currentVer = (updateInfo && updateInfo.currentVersion) || (await window.dasmoAPI.getAppVersion?.()) || '1.7.3';
+        const currentVer = (updateInfo && updateInfo.currentVersion) || (await window.dasmoAPI.getAppVersion?.()) || '1.7.4';
         const modalCur = document.getElementById('modalCurrentVer');
         if (modalCur) setTextIfChanged(modalCur, `Current: v${currentVer}`);
 
@@ -1401,7 +1456,15 @@ class UltraLowLatencyStreamViewer {
             };
 
             this.ws.onmessage = (event) => {
-                if (event.data instanceof ArrayBuffer) {
+                if (typeof event.data === 'string') {
+                    try {
+                        const msg = JSON.parse(event.data);
+                        if (msg && msg.event === 'stream_stopped') {
+                            handlePhoneStreamStopped();
+                            return;
+                        }
+                    } catch (_) {}
+                } else if (event.data instanceof ArrayBuffer) {
                     this.lastFrameAt = Date.now();
                     this.pendingBuffer = event.data;
                     if (!this.isRendering && !document.hidden) {

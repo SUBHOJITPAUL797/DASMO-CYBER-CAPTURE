@@ -38,9 +38,12 @@ module.exports = async function (projectFile) {
     const customActions = `
     <SetProperty Id="WixQuietExecCmdLine" Value="&quot;[SystemFolder]taskkill.exe&quot; /F /IM &quot;DASMO CYBER CAPTURE.exe&quot; /T" Before="KillRunningApp" Sequence="execute" />
     <CustomAction Id="KillRunningApp" BinaryKey="WixCA" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <SetProperty Id="InstallDasmoVirtualDrivers" Value="&quot;[WindowsFolder]System32\\WindowsPowerShell\\v1.0\\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[APPLICATIONFOLDER]resources\\drivers\\setup_dasmo_virtual_mic.ps1&quot; -Silent" Before="InstallDasmoVirtualDrivers" Sequence="execute" />
+    <CustomAction Id="InstallDasmoVirtualDrivers" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="LaunchSilentTray" FileKey="mainExecutable" ExeCommand="--hidden" Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
     <InstallExecuteSequence>
       <Custom Action="KillRunningApp" Before="InstallValidate">1</Custom>
+      <Custom Action="InstallDasmoVirtualDrivers" Before="InstallFinalize">NOT REMOVE</Custom>
       <Custom Action="LaunchSilentTray" After="InstallFinalize">NOT REMOVE AND NOT REINSTALL</Custom>
     </InstallExecuteSequence>
   </Product>`;
@@ -50,5 +53,5 @@ module.exports = async function (projectFile) {
     }
 
     fs.writeFileSync(projectFile, xml, 'utf-8');
-    console.log(`[msi-hook] Configured direct non-advertised shortcuts (icon=${iconId}), KillRunningApp, and LaunchSilentTray`);
+    console.log(`[msi-hook] Configured direct non-advertised shortcuts (icon=${iconId}), KillRunningApp, InstallDasmoVirtualDrivers, and LaunchSilentTray`);
 };
