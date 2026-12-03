@@ -106,16 +106,16 @@ class NetworkDiscoveryEngine extends EventEmitter {
         return subnets;
     }
 
-    async scanLocalSubnet() {
+    async scanLocalSubnet(force = false) {
         if (this.isScanning) return;
         this.isScanning = true;
 
         try {
             // 1. Instant probe of last connected phone before scanning 254 IPs
             const cached = this.getLastKnownPhone();
-            if (cached && cached.ip && !this.isConnected) {
+            if (cached && cached.ip && (!this.isConnected || force)) {
                 await this.probeIp(cached.ip, cached.port || 8080);
-                if (this.isConnected) return;
+                if (this.isConnected && !force) return;
             }
 
             const subnets = this.getLocalSubnets();
@@ -133,7 +133,7 @@ class NetworkDiscoveryEngine extends EventEmitter {
             // Batch 24 concurrent lightweight HTTP probes
             const batchSize = 24;
             for (let i = 0; i < allTargets.length; i += batchSize) {
-                if (this.isConnected) break;
+                if (this.isConnected && !force) break;
                 const batch = allTargets.slice(i, i + batchSize);
                 await Promise.allSettled(batch.map(ip => this.probeIp(ip, 8080)));
             }
@@ -158,7 +158,19 @@ class NetworkDiscoveryEngine extends EventEmitter {
                     res.on('data', chunk => rawData += chunk);
                     res.on('end', () => {
                         try {
-                            const json = JSON.parse(rawData);
+                            let json;
+                            try {
+                                json = JSON.parse(rawData);
+                            } catch (_) {
+                                // Backwards-compatible fallback if an older APK sent UTF-16 length in Content-Length (truncating closing quotes/braces)
+                                const trimmed = rawData.trim();
+                                const lastCompleteComma = trimmed.lastIndexOf(',"');
+                                if (trimmed.startsWith('{') && lastCompleteComma > 0) {
+                                    json = JSON.parse(trimmed.slice(0, lastCompleteComma) + '}');
+                                } else {
+                                    throw _;
+                                }
+                            }
                             if (json.app && (json.app.includes('DASMO') || json.app.includes('AirLink') || json.app.includes('CYBER'))) {
                                 const friendlyName = json.device_name || json.model || json.app;
                                 const dev = this.probeAndRegisterDevice(ip, port, friendlyName, json);

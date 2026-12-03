@@ -713,7 +713,7 @@ ipcMain.handle('discovery:get-devices', () => {
 
 ipcMain.handle('discovery:scan-now', async () => {
     if (discoveryEngine) {
-        await discoveryEngine.scanLocalSubnet();
+        await discoveryEngine.scanLocalSubnet(true);
     }
     return true;
 });

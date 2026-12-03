@@ -1,4 +1,4 @@
-// DASMO CYBER CAPTURE // AirLink Studio Desktop Controller (v1.7.2)
+// DASMO CYBER CAPTURE // AirLink Studio Desktop Controller (v1.7.3)
 let activeDevice = null;
 let isVideoPaused = false;
 let isMicMuted = false;
@@ -102,7 +102,7 @@ function initWebcamBgControls() {
 }
 
 // ==============================================================================
-// STUDIO AI PHOTO CAPTURE & MATTING CONTROLLER (v1.7.2)
+// STUDIO AI PHOTO CAPTURE & MATTING CONTROLLER (v1.7.3)
 // ==============================================================================
 
 function renderStudioCanvas() {
@@ -433,8 +433,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && streamViewer && streamViewer.pendingBuffer && !streamViewer.isRendering) {
-            streamViewer._scheduleRender();
+        if (!document.hidden && activeDevice && streamViewer) {
+            if (streamViewer.pendingBuffer && !streamViewer.isRendering) {
+                streamViewer._scheduleRender();
+            } else if (streamViewer.mode === 'idle' || streamViewer.mode === 'img') {
+                streamViewer.start(activeDevice);
+            }
         }
     });
 
@@ -485,7 +489,7 @@ function initDeviceDiscovery() {
     if (window.dasmoAPI) {
         window.dasmoAPI.onDeviceFound((device) => {
             renderDiscoveredDevices();
-            if (!activeDevice && device?.status?.is_streaming === true) {
+            if ((!activeDevice || (isReconnecting && activeDevice.ip !== device.ip)) && device?.status?.is_streaming === true) {
                 connectToDevice(device);
             }
         });
@@ -714,19 +718,21 @@ async function renderDiscoveredDevices() {
     allDevices.forEach(dev => {
         const isCurrent = activeDevice && activeDevice.ip === dev.ip;
         const isManual = !mdnsDevices.some(d => d.ip === dev.ip);
+        const badgeText = isCurrent ? (isReconnecting ? 'Reconnecting' : 'Connected') : (isManual ? 'Saved' : 'Online');
+        const badgeCls = isCurrent && !isReconnecting ? 'badge-connected' : 'badge-available';
         const card = document.createElement('div');
         card.className = `device-card ${isCurrent ? 'active' : ''}`;
         card.innerHTML = `
             <div class="device-card-header">
                 <span class="device-name">${dev.name}</span>
                 <div style="display:flex;align-items:center;gap:4px;">
-                    <span class="device-badge ${isCurrent ? 'badge-connected' : 'badge-available'}">${isCurrent ? 'Connected' : (isManual ? 'Saved' : 'Online')}</span>
+                    <span class="device-badge ${badgeCls}">${badgeText}</span>
                     ${isManual && !isCurrent ? `<button class="btn-remove-saved" title="Remove saved device" style="background:transparent;border:none;color:var(--text-muted);cursor:pointer;font-size:13px;line-height:1;padding:0 2px;">×</button>` : ''}
                 </div>
             </div>
             <div class="device-meta">
                 <span>${dev.ip}:${dev.port}</span>
-                <span>${isCurrent ? '● Active' : 'Tap to Link'}</span>
+                <span>${isCurrent ? (isReconnecting ? '● Retrying' : '● Active') : 'Tap to Link'}</span>
             </div>
         `;
         card.addEventListener('click', (e) => {
@@ -743,6 +749,9 @@ async function renderDiscoveredDevices() {
 
 function connectToDevice(device, options = {}) {
     activeDevice = device;
+    isReconnecting = false;
+    consecutiveFailures = 0;
+    document.getElementById('reconnectOverlay')?.remove();
     if (!options.skipBridgeRestart) {
         window.dasmoAPI?.setActiveDevice(device);
     }
@@ -985,6 +994,21 @@ function sendControl(action, value = '') {
 
 let consecutiveFailures = 0;
 let isReconnecting = false;
+let lastScanDuringReconnect = 0;
+
+function parseTelemetrySafe(rawText) {
+    try {
+        return JSON.parse(rawText);
+    } catch (e) {
+        // Resilient recovery if an older Android APK sent UTF-16 length in Content-Length (truncating closing chars)
+        const trimmed = (rawText || '').trim();
+        const cut = trimmed.lastIndexOf(',"');
+        if (trimmed.startsWith('{') && cut > 0) {
+            return JSON.parse(trimmed.slice(0, cut) + '}');
+        }
+        throw e;
+    }
+}
 
 function startStatusPolling() {
     if (statusPollInterval) clearInterval(statusPollInterval);
@@ -1005,7 +1029,8 @@ function startStatusPolling() {
 
             if (res.ok) {
                 const rtt = Math.round(performance.now() - pingStart);
-                const data = await res.json();
+                const rawText = await res.text();
+                const data = parseTelemetrySafe(rawText);
                 consecutiveFailures = 0;
 
                 if (isReconnecting) {
@@ -1014,6 +1039,7 @@ function startStatusPolling() {
                     if (domCache.pulseDot) domCache.pulseDot.style.background = 'var(--uber-green)';
                     setTextIfChanged(domCache.txtLiveStatus, 'AirLink Active');
                     document.getElementById('reconnectOverlay')?.remove();
+                    renderDiscoveredDevices();
 
                     streamViewer?.start(activeDevice);
 
@@ -1022,6 +1048,11 @@ function startStatusPolling() {
                         const addr = `${activeDevice.ip}:${activeDevice.port}`;
                         window.dasmoAPI?.startVirtualCamera(addr);
                         window.dasmoAPI?.startAudioBridge(addr);
+                    }
+                } else if (data.is_streaming && streamViewer && !document.hidden) {
+                    const noFramesYet = (Date.now() - (streamViewer.lastFrameAt || 0)) > 4000;
+                    if (streamViewer.mode === 'idle' || (streamViewer.mode === 'img' && noFramesYet)) {
+                        streamViewer.start(activeDevice);
                     }
                 }
 
@@ -1145,6 +1176,7 @@ function startStatusPolling() {
                 if (domCache.livePill) domCache.livePill.className = 'live-indicator live-standby';
                 if (domCache.pulseDot) domCache.pulseDot.style.background = 'var(--amber)';
                 setTextIfChanged(domCache.txtLiveStatus, 'Reconnecting...');
+                renderDiscoveredDevices();
 
                 const viewfinder = document.querySelector('.viewfinder-wrapper');
                 if (viewfinder && !document.getElementById('reconnectOverlay')) {
@@ -1157,6 +1189,10 @@ function startStatusPolling() {
                     `;
                     viewfinder.appendChild(overlay);
                 }
+            }
+            if (isReconnecting && (Date.now() - lastScanDuringReconnect > 6000)) {
+                lastScanDuringReconnect = Date.now();
+                window.dasmoAPI?.scanNetworkNow?.();
             }
         }
     }, 1000);
@@ -1273,7 +1309,7 @@ async function checkDesktopUpdates(isManual = false) {
 
     try {
         const updateInfo = await window.dasmoAPI.checkForUpdates();
-        const currentVer = (updateInfo && updateInfo.currentVersion) || (await window.dasmoAPI.getAppVersion?.()) || '1.7.2';
+        const currentVer = (updateInfo && updateInfo.currentVersion) || (await window.dasmoAPI.getAppVersion?.()) || '1.7.3';
         const modalCur = document.getElementById('modalCurrentVer');
         if (modalCur) setTextIfChanged(modalCur, `Current: v${currentVer}`);
 
@@ -1329,6 +1365,8 @@ class UltraLowLatencyStreamViewer {
         this.lastFpsMeasure = Date.now();
         this.measuredFps = 0;
         this.latestRawCanvas = null;
+        this.lastFrameAt = 0;
+        this.retryTimer = null;
     }
 
     setBg() {}
@@ -1354,7 +1392,7 @@ class UltraLowLatencyStreamViewer {
                     }
                     this._startFetchStream(device);
                 }
-            }, 2500);
+            }, 3000);
 
             this.ws.onopen = () => {
                 wsOpened = true;
@@ -1364,6 +1402,7 @@ class UltraLowLatencyStreamViewer {
 
             this.ws.onmessage = (event) => {
                 if (event.data instanceof ArrayBuffer) {
+                    this.lastFrameAt = Date.now();
                     this.pendingBuffer = event.data;
                     if (!this.isRendering && !document.hidden) {
                         this._scheduleRender();
@@ -1437,6 +1476,7 @@ class UltraLowLatencyStreamViewer {
 
                     if (soi !== -1 && eoi !== -1 && eoi > soi) {
                         const jpegFrame = merged.slice(soi, eoi);
+                        this.lastFrameAt = Date.now();
                         this.pendingBuffer = jpegFrame.buffer;
                         if (!this.isRendering && !document.hidden) {
                             this._scheduleRender();
@@ -1461,7 +1501,29 @@ class UltraLowLatencyStreamViewer {
         this.mode = 'img';
         this._showImg();
         if (this.img && device) {
+            this.img.onload = () => {
+                this.lastFrameAt = Date.now();
+            };
+            this.img.onerror = () => {
+                if (!this.retryTimer && activeDevice && activeDevice.ip === device.ip && this.mode === 'img') {
+                    this.retryTimer = setTimeout(() => {
+                        this.retryTimer = null;
+                        if (activeDevice && activeDevice.ip === device.ip) {
+                            this.start(activeDevice);
+                        }
+                    }, 2200);
+                }
+            };
             this.img.src = `${device.streamUrl}?_t=${Date.now()}`;
+        }
+        // Automatically upgrade back to low-latency WebSocket stream cleanly
+        if (!this.retryTimer && activeDevice && activeDevice.ip === device.ip) {
+            this.retryTimer = setTimeout(() => {
+                this.retryTimer = null;
+                if (activeDevice && activeDevice.ip === device.ip && this.mode === 'img') {
+                    this.start(activeDevice);
+                }
+            }, 3500);
         }
     }
 
@@ -1537,6 +1599,10 @@ class UltraLowLatencyStreamViewer {
 
     stop() {
         this.mode = 'idle';
+        if (this.retryTimer) {
+            clearTimeout(this.retryTimer);
+            this.retryTimer = null;
+        }
         if (this.ws) {
             try { this.ws.close(); } catch (_) {}
             this.ws = null;

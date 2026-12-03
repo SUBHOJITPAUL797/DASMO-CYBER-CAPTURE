@@ -148,9 +148,9 @@ class CyberStreamServer(
                 // Read headers
                 val headers = mutableMapOf<String, String>()
                 for (i in 1 until headerLines.size) {
-                    val headerParts = headerLines[i].split(": ", limit = 2)
+                    val headerParts = headerLines[i].split(":", limit = 2)
                     if (headerParts.size == 2) {
-                        headers[headerParts[0].lowercase()] = headerParts[1]
+                        headers[headerParts[0].trim().lowercase()] = headerParts[1].trim()
                     }
                 }
 
@@ -397,14 +397,16 @@ class CyberStreamServer(
                             put("timestamp", System.currentTimeMillis())
                         }.toString()
 
-                        val response = (
+                        val jsonBytes = jsonResp.toByteArray(Charsets.UTF_8)
+                        val responseHeader = (
                             "HTTP/1.1 200 OK\r\n" +
-                            "Content-Type: application/json\r\n" +
-                            "Content-Length: ${jsonResp.length}\r\n" +
+                            "Content-Type: application/json; charset=utf-8\r\n" +
+                            "Content-Length: ${jsonBytes.size}\r\n" +
                             "Access-Control-Allow-Origin: *\r\n" +
-                            "Connection: close\r\n\r\n$jsonResp"
-                        ).toByteArray()
-                        outputStream.write(response)
+                            "Connection: close\r\n\r\n"
+                        ).toByteArray(Charsets.UTF_8)
+                        outputStream.write(responseHeader)
+                        outputStream.write(jsonBytes)
                         outputStream.flush()
                         socket.close()
                     }
@@ -420,7 +422,7 @@ class CyberStreamServer(
                         val activeChannelsTotal = activeMjpegChannels.size + activeWsChannels.size + activeAudioStreams.size + activeSpeakerClientIps.size
                         val json = (telemetryProvider?.invoke() ?: JSONObject()).apply {
                             put("app", "DASMO CYBER CAPTURE")
-                            put("version", "1.7.2")
+                            put("version", "1.7.3")
                             put("clients", connectedClientsCount.get())
                             put("active_channels", activeChannelsTotal)
                             put("bitrate_kbps", _bitrateKbpsFlow.value)
@@ -434,14 +436,17 @@ class CyberStreamServer(
                             put("client_ip", normalizedIp ?: "")
                         }.toString()
 
-                        val response = (
+                        val jsonBytes = json.toByteArray(Charsets.UTF_8)
+                        val responseHeader = (
                             "HTTP/1.1 200 OK\r\n" +
-                            "Content-Type: application/json\r\n" +
-                            "Content-Length: ${json.length}\r\n" +
+                            "Content-Type: application/json; charset=utf-8\r\n" +
+                            "Content-Length: ${jsonBytes.size}\r\n" +
+                            "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
                             "Access-Control-Allow-Origin: *\r\n" +
-                            "Connection: close\r\n\r\n$json"
-                        ).toByteArray()
-                        outputStream.write(response)
+                            "Connection: close\r\n\r\n"
+                        ).toByteArray(Charsets.UTF_8)
+                        outputStream.write(responseHeader)
+                        outputStream.write(jsonBytes)
                         outputStream.flush()
                         socket.close()
                     }
@@ -535,46 +540,49 @@ class CyberStreamServer(
 
                     // Download 1-Click Desktop Virtual Camera & Mic Driver (Named "DASMO CYBER CAPTURE")
                     uri.startsWith("/download/dasmo_virtualcam.py") -> {
-                        val script = getDasmoPythonBridgeScript(resolvedHostIp)
-                        val response = (
+                        val scriptBytes = getDasmoPythonBridgeScript(resolvedHostIp).toByteArray(Charsets.UTF_8)
+                        val responseHeader = (
                             "HTTP/1.1 200 OK\r\n" +
                             "Content-Type: text/x-python\r\n" +
                             "Content-Disposition: attachment; filename=\"dasmo_virtualcam.py\"\r\n" +
-                            "Content-Length: ${script.toByteArray().size}\r\n" +
+                            "Content-Length: ${scriptBytes.size}\r\n" +
                             "Access-Control-Allow-Origin: *\r\n" +
-                            "Connection: close\r\n\r\n$script"
-                        ).toByteArray()
-                        outputStream.write(response)
+                            "Connection: close\r\n\r\n"
+                        ).toByteArray(Charsets.UTF_8)
+                        outputStream.write(responseHeader)
+                        outputStream.write(scriptBytes)
                         outputStream.flush()
                         socket.close()
                     }
 
                     uri.startsWith("/download/dasmo_install.bat") -> {
-                        val bat = getDasmoBatchScript(resolvedHostIp)
-                        val response = (
+                        val batBytes = getDasmoBatchScript(resolvedHostIp).toByteArray(Charsets.UTF_8)
+                        val responseHeader = (
                             "HTTP/1.1 200 OK\r\n" +
                             "Content-Type: application/x-bat\r\n" +
                             "Content-Disposition: attachment; filename=\"install_dasmo_camera.bat\"\r\n" +
-                            "Content-Length: ${bat.toByteArray().size}\r\n" +
+                            "Content-Length: ${batBytes.size}\r\n" +
                             "Access-Control-Allow-Origin: *\r\n" +
-                            "Connection: close\r\n\r\n$bat"
-                        ).toByteArray()
-                        outputStream.write(response)
+                            "Connection: close\r\n\r\n"
+                        ).toByteArray(Charsets.UTF_8)
+                        outputStream.write(responseHeader)
+                        outputStream.write(batBytes)
                         outputStream.flush()
                         socket.close()
                     }
 
                     // Cyber Web Portal & Companion Hub
                     else -> {
-                        val html = getCyberPortalHtml()
-                        val response = (
+                        val htmlBytes = getCyberPortalHtml().toByteArray(Charsets.UTF_8)
+                        val responseHeader = (
                             "HTTP/1.1 200 OK\r\n" +
                             "Content-Type: text/html; charset=UTF-8\r\n" +
-                            "Content-Length: ${html.toByteArray().size}\r\n" +
+                            "Content-Length: ${htmlBytes.size}\r\n" +
                             "Access-Control-Allow-Origin: *\r\n" +
-                            "Connection: close\r\n\r\n$html"
-                        ).toByteArray()
-                        outputStream.write(response)
+                            "Connection: close\r\n\r\n"
+                        ).toByteArray(Charsets.UTF_8)
+                        outputStream.write(responseHeader)
+                        outputStream.write(htmlBytes)
                         outputStream.flush()
                         socket.close()
                     }

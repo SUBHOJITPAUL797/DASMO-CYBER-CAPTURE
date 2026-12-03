@@ -114,17 +114,17 @@ class CyberAudioEngine(private val context: Context) {
                 if (wired != null) {
                     hasHeadphone = true
                     val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) wired.productName?.toString() else null
-                    label = if (!name.isNullOrBlank()) "🎧 $name" else "🎧 Wired Headphones"
+                    label = if (!name.isNullOrBlank()) name else "Wired Headphones"
                 } else if (usb != null) {
                     hasHeadphone = true
                     val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) usb.productName?.toString() else null
-                    label = if (!name.isNullOrBlank()) "🎧 $name" else "🎧 USB-C Headset"
+                    label = if (!name.isNullOrBlank()) name else "USB-C Headset"
                 } else if (bt != null) {
                     hasHeadphone = true
                     val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) bt.productName?.toString() else null
-                    label = if (!name.isNullOrBlank()) "🎧 $name" else "🎧 Bluetooth Headset"
+                    label = if (!name.isNullOrBlank()) name else "Bluetooth Headset"
                 } else {
-                    label = "🔊 Phone Speaker"
+                    label = "Phone Speaker"
                 }
 
                 _isHeadphoneConnected.value = hasHeadphone
@@ -135,7 +135,7 @@ class CyberAudioEngine(private val context: Context) {
                 @Suppress("DEPRECATION")
                 val isBtOn = audioManager.isBluetoothA2dpOn || audioManager.isBluetoothScoOn
                 _isHeadphoneConnected.value = isWiredOn || isBtOn
-                _connectedAudioDeviceName.value = if (isWiredOn) "🎧 Wired Headphones" else if (isBtOn) "🎧 Bluetooth Headset" else "🔊 Phone Speaker"
+                _connectedAudioDeviceName.value = if (isWiredOn) "Wired Headphones" else if (isBtOn) "Bluetooth Headset" else "Phone Speaker"
             }
 
             if (currentRouting == AudioRouting.AUTO) {
