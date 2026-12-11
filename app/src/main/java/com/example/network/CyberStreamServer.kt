@@ -437,7 +437,7 @@ class CyberStreamServer(
                         val activeChannelsTotal = activeMjpegChannels.size + activeWsChannels.size + activeAudioStreams.size + activeSpeakerClientIps.size
                         val json = (telemetryProvider?.invoke() ?: JSONObject()).apply {
                             put("app", "DASMO CYBER CAPTURE")
-                            put("version", "1.7.4")
+                            put("version", "1.7.5")
                             put("clients", connectedClientsCount.get())
                             put("active_channels", activeChannelsTotal)
                             put("bitrate_kbps", _bitrateKbpsFlow.value)

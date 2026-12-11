@@ -740,65 +740,107 @@ ipcMain.handle('driver:install-deps', async () => {
     return await driverBridge.installDependencies();
 });
 
-ipcMain.handle('driver:install-audio', () => {
+function encodePowerShellUtf16(scriptText) {
+    return Buffer.from(scriptText, 'utf16le').toString('base64');
+}
+
+function escapePsSingle(str) {
+    return String(str || '').replace(/'/g, "''");
+}
+
+function runElevatedScript(scriptPath, args = [], wait = true) {
+    return new Promise((resolve) => {
+        if (!scriptPath || !fs.existsSync(scriptPath)) {
+            return resolve({ success: false, message: 'Setup script not found' });
+        }
+        const isPs1 = scriptPath.toLowerCase().endsWith('.ps1');
+        const targetExe = isPs1 ? 'powershell.exe' : 'cmd.exe';
+        const argItems = isPs1
+            ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath, ...args]
+            : ['/c', scriptPath, ...args];
+        const argArrayLiteral = `@(${argItems.map(a => `'${escapePsSingle(a)}'`).join(', ')})`;
+
+        const psLauncher = [
+            `$exe = '${escapePsSingle(targetExe)}'`,
+            `$argList = ${argArrayLiteral}`,
+            wait
+                ? `$p = Start-Process -FilePath $exe -ArgumentList $argList -Verb RunAs -WindowStyle Hidden -Wait -PassThru; if ($p) { exit $p.ExitCode }`
+                : `Start-Process -FilePath $exe -ArgumentList $argList -Verb RunAs`
+        ].join('; ');
+
+        const encoded = encodePowerShellUtf16(psLauncher);
+        execFile(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
+            { windowsHide: true },
+            (err) => {
+                if (err) {
+                    console.warn('[Elevated Script Error]', err.message);
+                    resolve({ success: false, message: err.message });
+                } else {
+                    resolve({ success: true });
+                }
+            }
+        );
+    });
+}
+
+ipcMain.handle('driver:install-audio', async () => {
     const ps1Path = getDriverScriptPath('setup_dasmo_virtual_mic.ps1');
     const batPath = getDriverScriptPath('setup_dasmo_virtual_mic.bat');
     if (fs.existsSync(ps1Path)) {
-        return new Promise((resolve) => {
-            const innerArgs = `-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \\"${ps1Path}\\" -Silent`;
-            exec(
-                `powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process powershell.exe -ArgumentList '${innerArgs}' -Verb RunAs -Wait"`,
-                { windowsHide: true },
-                (err) => {
-                    if (err) {
-                        console.warn('[Setup DASMO Virtual Audio]', err);
-                        resolve({ success: false, message: err.message });
-                    } else {
-                        driverBridge?.ensureVirtualMicAsDefault?.();
-                        resolve({ success: true, message: 'DASMO Virtual Microphone installed & configured!' });
-                    }
-                }
-            );
-        });
+        const res = await runElevatedScript(ps1Path, ['-Silent'], true);
+        if (!res.success) {
+            return { success: false, message: 'Administrator permission was declined or setup failed.' };
+        }
+        driverBridge?.ensureVirtualMicAsDefault?.();
+        const env = await driverBridge.checkEnvironment();
+        if (env.hasMicDriver) {
+            return { success: true, hasMicDriver: true, micDeviceName: env.micDeviceName, message: 'DASMO Virtual Microphone installed & set as default!' };
+        }
+        return { success: false, hasMicDriver: false, message: 'Driver files staged — please restart Windows or retry if mic does not appear.' };
     }
     if (fs.existsSync(batPath)) {
-        exec(`powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '${batPath}' -Verb RunAs"`, (err) => {
-            if (err) console.warn('[Setup DASMO Virtual Audio]', err);
-        });
-        return { success: true, message: 'DASMO Virtual Microphone setup launched with Administrator privileges' };
+        return await runElevatedScript(batPath, [], true);
     }
     return { success: false, message: 'Installer script not found' };
 });
 
-ipcMain.handle('driver:uninstall-audio', () => {
-    const batPath = getDriverScriptPath('setup_dasmo_virtual_mic.bat');
-    if (fs.existsSync(batPath)) {
-        exec(`powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '${batPath}' -ArgumentList '-Uninstall' -Verb RunAs"`, (err) => {
-            if (err) console.warn('[Uninstall DASMO Virtual Audio]', err);
-        });
-        return { success: true, message: 'DASMO Virtual Hardware uninstaller launched' };
+ipcMain.handle('driver:uninstall-audio', async () => {
+    const ps1Path = getDriverScriptPath('setup_dasmo_virtual_mic.ps1');
+    if (fs.existsSync(ps1Path)) {
+        const res = await runElevatedScript(ps1Path, ['-Uninstall', '-Silent'], true);
+        return res.success
+            ? { success: true, message: 'DASMO Virtual Hardware cleanly uninstalled.' }
+            : { success: false, message: res.message };
     }
     return { success: false, message: 'Installer script not found' };
 });
 
-ipcMain.handle('driver:install-cam-driver', () => {
+ipcMain.handle('driver:install-cam-driver', async () => {
+    const ps1Path = getDriverScriptPath('setup_dasmo_virtual_mic.ps1');
     const batPath = getDriverScriptPath('install_dasmo_camera.bat');
+    if (fs.existsSync(ps1Path)) {
+        const res = await runElevatedScript(ps1Path, ['-Silent'], true);
+        return res.success
+            ? { success: true, message: 'Virtual Camera & Microphone drivers configured!' }
+            : { success: false, message: res.message };
+    }
     if (fs.existsSync(batPath)) {
-        exec(`powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '${batPath}' -Verb RunAs"`, (err) => {
-            if (err) console.warn('[Install Cam Driver]', err);
-        });
+        runElevatedScript(batPath, [], false);
         return { success: true, message: 'Camera installer launched with Administrator privileges' };
     }
     return { success: false, message: 'Installer script not found' };
 });
 
-ipcMain.handle('driver:configure-device-names', () => {
-    const batPath = getDriverScriptPath('setup_dasmo_virtual_mic.bat');
-    if (fs.existsSync(batPath)) {
-        exec(`powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '${batPath}' -Verb RunAs"`, (err) => {
-            if (err) console.warn('[Configure Device Names]', err);
-        });
-        return { success: true, message: 'Device branding setup launched with Administrator privileges' };
+ipcMain.handle('driver:configure-device-names', async () => {
+    const ps1Path = getDriverScriptPath('setup_dasmo_virtual_mic.ps1');
+    if (fs.existsSync(ps1Path)) {
+        const res = await runElevatedScript(ps1Path, ['-Silent'], true);
+        if (res.success) driverBridge?.ensureVirtualMicAsDefault?.();
+        return res.success
+            ? { success: true, message: 'Device branding & defaults applied!' }
+            : { success: false, message: res.message };
     }
     return { success: false, message: 'Setup script not found' };
 });

@@ -45,14 +45,223 @@ if (-not (Test-Path $vbcableSetup)) {
 }
 $infPath = if ($is64Os) { Join-Path $scriptDir "vbMmeCable64_win7.inf" } else { Join-Path $scriptDir "vbMmeCable_win7.inf" }
 $catPath = if ($is64Os) { Join-Path $scriptDir "vbaudio_cable64_win7.cat" } else { Join-Path $scriptDir "vbaudio_cable_win7.cat" }
+$logFile = Join-Path $env:TEMP "dasmo_mic_setup.log"
+
+function Write-SetupLog {
+    param([string]$Msg, [string]$Color = "Gray")
+    $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+    try { Add-Content -Path $logFile -Value "[$ts] $Msg" -ErrorAction SilentlyContinue } catch {}
+    if (-not $Silent) { Write-Host $Msg -ForegroundColor $Color }
+}
+
+Write-SetupLog "=== DASMO Virtual Mic Setup Started (Silent=$Silent Uninstall=$Uninstall 64Bit=$([Environment]::Is64BitProcess)) ===" "Cyan"
+
+# Native SetupAPI / NewDev P/Invoke for silent root-enumerated WDM driver install & removal
+$setupApiDef = @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+[StructLayout(LayoutKind.Sequential)]
+public struct DASMO_SP_DEVINFO_DATA
+{
+    public uint cbSize;
+    public Guid ClassGuid;
+    public uint DevInst;
+    public IntPtr Reserved;
+}
+
+public static class DasmoSetupApi
+{
+    private const uint DIGCF_PRESENT = 0x00000002;
+    private const uint DICD_GENERATE_ID = 0x00000001;
+    private const uint SPDRP_HARDWAREID = 0x00000001;
+    private const uint DIF_REMOVE = 0x00000005;
+    private const uint DIF_REGISTERDEVICE = 0x00000019;
+    private const uint INSTALLFLAG_FORCE = 0x00000001;
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiGetINFClassW(
+        string InfName,
+        out Guid ClassGuid,
+        StringBuilder ClassName,
+        uint ClassNameSize,
+        out uint RequiredSize);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    private static extern IntPtr SetupDiCreateDeviceInfoList(ref Guid ClassGuid, IntPtr hwndParent);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiCreateDeviceInfoW(
+        IntPtr DeviceInfoSet,
+        string DeviceName,
+        ref Guid ClassGuid,
+        string DeviceDescription,
+        IntPtr hwndParent,
+        uint CreationFlags,
+        ref DASMO_SP_DEVINFO_DATA DeviceInfoData);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiSetDeviceRegistryPropertyW(
+        IntPtr DeviceInfoSet,
+        ref DASMO_SP_DEVINFO_DATA DeviceInfoData,
+        uint Property,
+        byte[] PropertyBuffer,
+        uint PropertyBufferSize);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    private static extern bool SetupDiCallClassInstaller(
+        uint InstallFunction,
+        IntPtr DeviceInfoSet,
+        ref DASMO_SP_DEVINFO_DATA DeviceInfoData);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    private static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr SetupDiGetClassDevsW(
+        ref Guid ClassGuid,
+        string Enumerator,
+        IntPtr hwndParent,
+        uint Flags);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    private static extern bool SetupDiEnumDeviceInfo(
+        IntPtr DeviceInfoSet,
+        uint MemberIndex,
+        ref DASMO_SP_DEVINFO_DATA DeviceInfoData);
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupDiGetDeviceRegistryPropertyW(
+        IntPtr DeviceInfoSet,
+        ref DASMO_SP_DEVINFO_DATA DeviceInfoData,
+        uint Property,
+        out uint PropertyRegDataType,
+        byte[] PropertyBuffer,
+        uint PropertyBufferSize,
+        out uint RequiredSize);
+
+    [DllImport("newdev.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool UpdateDriverForPlugAndPlayDevicesW(
+        IntPtr hwndParent,
+        string HardwareId,
+        string FullInfPath,
+        uint InstallFlags,
+        out bool bRebootRequired);
+
+    public static string InstallRootInfDevice(string infPath, string hardwareId)
+    {
+        Guid classGuid = Guid.Empty;
+        var className = new StringBuilder(128);
+        uint reqSize;
+        if (!SetupDiGetINFClassW(infPath, out classGuid, className, (uint)className.Capacity, out reqSize))
+            return "SetupDiGetINFClassW failed: " + Marshal.GetLastWin32Error();
+
+        IntPtr hDevInfo = SetupDiCreateDeviceInfoList(ref classGuid, IntPtr.Zero);
+        if (hDevInfo == new IntPtr(-1))
+            return "SetupDiCreateDeviceInfoList failed: " + Marshal.GetLastWin32Error();
+
+        try
+        {
+            var devData = new DASMO_SP_DEVINFO_DATA();
+            devData.cbSize = (uint)Marshal.SizeOf(typeof(DASMO_SP_DEVINFO_DATA));
+
+            if (!SetupDiCreateDeviceInfoW(hDevInfo, className.ToString(), ref classGuid, null, IntPtr.Zero, DICD_GENERATE_ID, ref devData))
+                return "SetupDiCreateDeviceInfoW failed: " + Marshal.GetLastWin32Error();
+
+            byte[] hwBytes = Encoding.Unicode.GetBytes(hardwareId + "\0\0");
+            if (!SetupDiSetDeviceRegistryPropertyW(hDevInfo, ref devData, SPDRP_HARDWAREID, hwBytes, (uint)hwBytes.Length))
+                return "SetupDiSetDeviceRegistryPropertyW failed: " + Marshal.GetLastWin32Error();
+
+            if (!SetupDiCallClassInstaller(DIF_REGISTERDEVICE, hDevInfo, ref devData))
+                return "SetupDiCallClassInstaller(DIF_REGISTERDEVICE) failed: " + Marshal.GetLastWin32Error();
+
+            bool rebootReq = false;
+            if (!UpdateDriverForPlugAndPlayDevicesW(IntPtr.Zero, hardwareId, infPath, INSTALLFLAG_FORCE, out rebootReq))
+            {
+                int err = Marshal.GetLastWin32Error();
+                SetupDiCallClassInstaller(DIF_REMOVE, hDevInfo, ref devData);
+                return "UpdateDriverForPlugAndPlayDevicesW failed: " + err;
+            }
+            return rebootReq ? "OK_REBOOT" : "OK";
+        }
+        finally
+        {
+            SetupDiDestroyDeviceInfoList(hDevInfo);
+        }
+    }
+
+    public static int RemoveHardwareId(Guid mediaGuid, string targetHardwareId)
+    {
+        int removed = 0;
+        IntPtr hDevInfo = SetupDiGetClassDevsW(ref mediaGuid, null, IntPtr.Zero, DIGCF_PRESENT);
+        if (hDevInfo == new IntPtr(-1)) return 0;
+        try
+        {
+            uint idx = 0;
+            while (true)
+            {
+                var devData = new DASMO_SP_DEVINFO_DATA();
+                devData.cbSize = (uint)Marshal.SizeOf(typeof(DASMO_SP_DEVINFO_DATA));
+                if (!SetupDiEnumDeviceInfo(hDevInfo, idx++, ref devData)) break;
+
+                uint regType, reqSize;
+                byte[] buf = new byte[512];
+                if (SetupDiGetDeviceRegistryPropertyW(hDevInfo, ref devData, SPDRP_HARDWAREID, out regType, buf, (uint)buf.Length, out reqSize))
+                {
+                    string s = Encoding.Unicode.GetString(buf).TrimEnd('\0');
+                    if (s.IndexOf(targetHardwareId, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        if (SetupDiCallClassInstaller(DIF_REMOVE, hDevInfo, ref devData)) removed++;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            SetupDiDestroyDeviceInfoList(hDevInfo);
+        }
+        return removed;
+    }
+}
+"@
+
+try {
+    Add-Type -TypeDefinition $setupApiDef -ErrorAction Stop
+} catch {
+    if (-not ("DasmoSetupApi" -as [type])) {
+        Write-SetupLog "Add-Type DasmoSetupApi error: $($_.Exception.Message)" "Red"
+    }
+}
+
+function Remove-StaleVbCableState {
+    param([bool]$RemoveOrphanedOnly = $true)
+    $mediaGuid = [Guid]"{4d36e96c-e325-11ce-bfc1-08002be10318}"
+    if (-not $RemoveOrphanedOnly -and ("DasmoSetupApi" -as [type])) {
+        $cnt = [DasmoSetupApi]::RemoveHardwareId($mediaGuid, "VBAudioVACWDM")
+        Write-SetupLog "Removed $cnt PnP VBAudioVACWDM device(s)." "Yellow"
+    }
+    try { & sc.exe stop VBAudioVACMME 2>&1 | Out-Null } catch {}
+    Start-Sleep -Milliseconds 300
+    try { & sc.exe delete VBAudioVACMME 2>&1 | Out-Null } catch {}
+    Remove-Item 'HKLM:\SOFTWARE\VB-Audio\Cable' -Recurse -Force -ErrorAction SilentlyContinue
+    try {
+        $drvOut = (& pnputil /enum-drivers 2>&1) | Out-String
+        foreach ($block in ($drvOut -split "\r?\n\r?\n")) {
+            if ($block -match "vbmmecable" -and $block -match "(oem\d+\.inf)") {
+                $oemName = $Matches[1]
+                Write-SetupLog "Removing stale driver package $oemName" "Yellow"
+                & pnputil /delete-driver $oemName /uninstall /force 2>&1 | Out-Null
+            }
+        }
+    } catch {}
+}
 
 if ($Uninstall) {
-    Write-Host "[*] Removing DASMO Virtual Audio Hardware..." -ForegroundColor Yellow
-    if (Test-Path $vbcableSetup) {
-        Start-Process $vbcableSetup -ArgumentList "-u -h" -WorkingDirectory $scriptDir -Wait
-    }
+    Write-SetupLog "[*] Removing DASMO Virtual Audio Hardware..." "Yellow"
+    Remove-StaleVbCableState -RemoveOrphanedOnly $false
     Restart-Service AudioSrv -Force -ErrorAction SilentlyContinue
-    Write-Host "[+] DASMO Virtual Audio cleanly uninstalled. No leftover drivers." -ForegroundColor Green
+    Write-SetupLog "[+] DASMO Virtual Audio cleanly uninstalled. No leftover drivers." "Green"
     exit 0
 }
 
@@ -64,8 +273,8 @@ $camPaths = @(
 if (-not (Test-Path $camPaths[0])) {
     $dll64 = Join-Path $scriptDir "UnityCaptureFilter64.dll"
     $dll32 = Join-Path $scriptDir "UnityCaptureFilter32.dll"
-    if (Test-Path $dll64) { & regsvr32.exe /s "`"$dll64`"" 2>&1 | Out-Null }
-    if (Test-Path $dll32) { & regsvr32.exe /s "`"$dll32`"" 2>&1 | Out-Null }
+    if (Test-Path $dll64) { & regsvr32.exe /s $dll64 2>&1 | Out-Null }
+    if (Test-Path $dll32) { & regsvr32.exe /s $dll32 2>&1 | Out-Null }
 }
 foreach ($cp in $camPaths) {
     if (Test-Path $cp) {
@@ -79,15 +288,15 @@ foreach ($cp in $camPaths) {
 $hasAudioDevice = $false
 try {
     $dev = Get-PnpDevice -Class "MEDIA" -ErrorAction SilentlyContinue | Where-Object {
-        $_.FriendlyName -like "*CABLE*" -or $_.FriendlyName -like "*DASMO*" -or $_.InstanceId -like "*VBAudioVACWDM*"
+        ($_.FriendlyName -like "*CABLE*" -or $_.FriendlyName -like "*DASMO*" -or $_.InstanceId -like "*VBAudioVACWDM*") -and $_.Status -eq 'OK'
     }
     if ($dev) { $hasAudioDevice = $true }
 } catch {}
 
 if (-not $hasAudioDevice) {
-    Write-Host "[*] Registering DASMO Virtual Audio kernel device..." -ForegroundColor Cyan
+    Write-SetupLog "[*] Registering DASMO Virtual Audio kernel device..." "Cyan"
 
-    # Trust Authenticode publisher certificate cleanly so silentPnP / VBCABLE_Setup never prompts or fails
+    # Trust Authenticode publisher certificate cleanly so silent PnP driver bind never fails or prompts
     try {
         $sigSource = if (Test-Path $catPath) { $catPath } elseif (Test-Path $vbcableSetup) { $vbcableSetup } else { $null }
         if ($sigSource) {
@@ -100,37 +309,46 @@ if (-not $hasAudioDevice) {
                     $store.Open("ReadWrite")
                     $store.Add($sig.SignerCertificate)
                     $store.Close()
+                    Write-SetupLog "Trusted publisher certificate $tp" "Gray"
                 }
             }
         }
-    } catch {}
-
-    # Stage inf in driver store
-    if ($infPath -and (Test-Path $infPath)) {
-        & pnputil /add-driver $infPath /install 2>&1 | Out-Null
+    } catch {
+        Write-SetupLog "Cert trust notice: $($_.Exception.Message)" "Yellow"
     }
 
-    # Run installer in its directory with -i -h and bounded wait so silent MSI never hangs
-    if (Test-Path $vbcableSetup) {
-        try {
-            $setupProc = Start-Process -FilePath $vbcableSetup -ArgumentList "-i -h" -WorkingDirectory $scriptDir -WindowStyle Hidden -PassThru
-            if ($setupProc) {
-                $exited = $setupProc.WaitForExit(25000)
-                if (-not $exited -and -not $setupProc.HasExited) {
-                    Stop-Process -Id $setupProc.Id -Force -ErrorAction SilentlyContinue
-                }
-            }
-        } catch {}
-        Start-Sleep -Seconds 3
+    # Clean orphaned service / INF remnants if no active PnP device exists
+    $orphanedService = Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\VBAudioVACMME'
+    $orphanedReg = Test-Path 'HKLM:\SOFTWARE\VB-Audio\Cable'
+    $brokenNode = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like '*VBAudioVACWDM*' }
+    if ($orphanedService -or $orphanedReg -or $brokenNode) {
+        Write-SetupLog "Cleaning orphaned VB-Audio remnants before clean install..." "Yellow"
+        Remove-StaleVbCableState -RemoveOrphanedOnly $false
     }
 
-    # Interactive fallback ONLY when user launched manually (never inside silent MSI install)
+    $installedViaApi = $false
+    if ($infPath -and (Test-Path $infPath) -and ("DasmoSetupApi" -as [type])) {
+        $apiResult = [DasmoSetupApi]::InstallRootInfDevice($infPath, "VBAudioVACWDM")
+        Write-SetupLog "InstallRootInfDevice result: $apiResult" "Cyan"
+        if ($apiResult -eq "OK" -or $apiResult -eq "OK_REBOOT") {
+            $installedViaApi = $true
+            try {
+                New-Item -Path 'HKLM:\SOFTWARE\VB-Audio\Cable' -Force | Out-Null
+                Set-ItemProperty -Path 'HKLM:\SOFTWARE\VB-Audio\Cable' -Name 'VBAudioCableWDM' -Value 7168 -Type DWord -Force
+                Set-ItemProperty -Path 'HKLM:\SOFTWARE\VB-Audio\Cable' -Name 'VBAudioCableWDM_SR' -Value 48000 -Type DWord -Force
+            } catch {}
+        }
+    }
+
+    Start-Sleep -Seconds 2
+
+    # Interactive fallback ONLY if native API install did not register a PnP device and user ran manually
     $devCheck = Get-PnpDevice -Class "MEDIA" -ErrorAction SilentlyContinue | Where-Object {
-        $_.FriendlyName -like "*CABLE*" -or $_.FriendlyName -like "*DASMO*" -or $_.InstanceId -like "*VBAudioVACWDM*"
+        ($_.FriendlyName -like "*CABLE*" -or $_.FriendlyName -like "*DASMO*" -or $_.InstanceId -like "*VBAudioVACWDM*") -and $_.Status -eq 'OK'
     }
-    if (-not $Silent -and -not $devCheck -and (Test-Path $vbcableSetup)) {
-        Write-Host "[*] Launching driver installer wizard (click 'Install Driver')..." -ForegroundColor Yellow
-        Start-Process $vbcableSetup -ArgumentList "-i" -WorkingDirectory $scriptDir -Wait
+    if (-not $Silent -and -not $devCheck -and -not $installedViaApi -and (Test-Path $vbcableSetup)) {
+        Write-SetupLog "[*] Launching driver installer wizard (click 'Install Driver')..." "Yellow"
+        Start-Process $vbcableSetup -WorkingDirectory $scriptDir -Wait
         Start-Sleep -Seconds 3
     }
 }
@@ -249,15 +467,15 @@ function Apply-DasmoBrandingAndDefaults {
             $guid = $_.PSChildName
 
             if ($desc -like '*CABLE*' -or $prov -like '*VB-Audio*' -or $drv -like '*VBAudio*' -or $desc -like '*DASMO*' -or $guid -eq '{b1d118cd-be00-4bb9-bd5f-8f36a9fec1e7}') {
+                $captureEndpointId = "{0.0.1.00000000}.$guid"
+                try { Set-ItemProperty -Path $_.PSPath -Name 'DeviceState' -Value 1 -Force } catch {}
                 try {
                     Set-ItemProperty -Path $propsPath -Name '{a45c254e-df1c-4efd-8020-67d146a850e0},2' -Value 'DASMO Virtual Microphone' -Force
                     Set-ItemProperty -Path $propsPath -Name '{b3f8fa53-0004-438e-9002-2d4f3136ac5e},2' -Value 'DASMO Virtual Microphone' -Force
                     Set-ItemProperty -Path $propsPath -Name '{b3f8fa53-0004-438e-9003-51a46e139bfc},6' -Value 'DASMO CYBER CAPTURE' -Force
-                    Set-ItemProperty -Path $_.PSPath -Name 'DeviceState' -Value 1 -Force
                     # Disable "Listen to this device" so mic NEVER loops into PC speakers
                     Remove-ItemProperty -Path $propsPath -Name '{24dbb0fc-9311-4b3d-9cf0-18ff155639d4},1' -ErrorAction SilentlyContinue
                     Remove-ItemProperty -Path $propsPath -Name '{24dbb0fc-9311-4b3d-9cf0-18ff155639d4},0' -ErrorAction SilentlyContinue
-                    $captureEndpointId = "{0.0.1.00000000}.$guid"
                 } catch {}
             }
         }
@@ -273,11 +491,11 @@ function Apply-DasmoBrandingAndDefaults {
             $guid = $_.PSChildName
 
             if ($desc -like '*CABLE*' -or $prov -like '*VB-Audio*' -or $drv -like '*VBAudio*' -or $desc -like '*DASMO*' -or $guid -eq '{769552b1-cc30-4a27-9d31-892afb20ac9e}') {
+                try { Set-ItemProperty -Path $_.PSPath -Name 'DeviceState' -Value 1 -Force } catch {}
                 try {
                     Set-ItemProperty -Path $propsPath -Name '{a45c254e-df1c-4efd-8020-67d146a850e0},2' -Value 'DASMO Cyber Audio Link' -Force
                     Set-ItemProperty -Path $propsPath -Name '{b3f8fa53-0004-438e-9002-2d4f3136ac5e},2' -Value 'DASMO Cyber Audio Link' -Force
                     Set-ItemProperty -Path $propsPath -Name '{b3f8fa53-0004-438e-9003-51a46e139bfc},6' -Value 'DASMO CYBER CAPTURE' -Force
-                    Set-ItemProperty -Path $_.PSPath -Name 'DeviceState' -Value 1 -Force
                 } catch {}
             }
         }
@@ -353,9 +571,15 @@ for ($attempt = 0; $attempt -lt 10; $attempt++) {
     if ($finalCap) { break }
 }
 
-Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "  DASMO CYBER CAPTURE HARDWARE CONFIGURED SUCCESSFULLY!    " -ForegroundColor Cyan
-Write-Host "  - Microphone: 'DASMO Virtual Microphone' (Default Mic)  " -ForegroundColor Green
-Write-Host "  - Audio Link: 'DASMO Cyber Audio Link' (Bridge)         " -ForegroundColor Green
-Write-Host "  - Win+H Dictation & Voice Typing: READY                 " -ForegroundColor Green
-Write-Host "==========================================================" -ForegroundColor Cyan
+if (-not $finalCap) {
+    Write-SetupLog "ERR_VIRTUAL_MIC_DRIVER_FAILED: Virtual Mic capture endpoint not detected after install." "Red"
+    exit 2
+}
+
+Write-SetupLog "==========================================================" "Cyan"
+Write-SetupLog "  DASMO CYBER CAPTURE HARDWARE CONFIGURED SUCCESSFULLY!    " "Cyan"
+Write-SetupLog "  - Microphone: 'DASMO Virtual Microphone' (Default Mic)  " "Green"
+Write-SetupLog "  - Audio Link: 'DASMO Cyber Audio Link' (Bridge)         " "Green"
+Write-SetupLog "  - Win+H Dictation & Voice Typing: READY                 " "Green"
+Write-SetupLog "==========================================================" "Cyan"
+exit 0

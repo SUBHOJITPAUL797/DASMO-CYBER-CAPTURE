@@ -1,4 +1,4 @@
-// DASMO CYBER CAPTURE // AirLink Studio Desktop Controller (v1.7.4)
+// DASMO CYBER CAPTURE // AirLink Studio Desktop Controller (v1.7.5)
 let activeDevice = null;
 let isVideoPaused = false;
 let isMicMuted = false;
@@ -102,7 +102,7 @@ function initWebcamBgControls() {
 }
 
 // ==============================================================================
-// STUDIO AI PHOTO CAPTURE & MATTING CONTROLLER (v1.7.4)
+// STUDIO AI PHOTO CAPTURE & MATTING CONTROLLER (v1.7.5)
 // ==============================================================================
 
 function renderStudioCanvas() {
@@ -908,21 +908,38 @@ function initHardwareControls() {
 
     domCache.btnStartDriver?.addEventListener('click', toggleVirtualCameraDriver);
 
-    // Quick Win+H Mic button on Dashboard & Top Alert Banner
+    // Single clean listener per driver button (shares runAudioDriverInstallUi across Dashboard, Banner & Drivers tab)
+    const envText = document.getElementById('envStatusText');
+    const audioStatus = document.getElementById('audioDriverStatusText');
+
     async function runAudioDriverInstallUi(lblEl, resetText) {
-        if (lblEl) setTextIfChanged(lblEl, 'Launching Setup (Approve UAC Prompt)...');
+        if (lblEl) setTextIfChanged(lblEl, 'Installing Driver (Approve UAC Prompt)...');
+        if (audioStatus) setTextIfChanged(audioStatus, 'Installing DASMO Virtual Microphone (Approve UAC prompt)...');
+        let res = null;
         try {
-            const res = await window.dasmoAPI?.installAudioDriver();
+            res = await window.dasmoAPI?.installAudioDriver();
             if (res && res.success) {
-                if (lblEl) setTextIfChanged(lblEl, '✓ Virtual Mic Installed — Refreshing...');
+                if (lblEl) setTextIfChanged(lblEl, '✓ Virtual Mic Ready!');
+                if (audioStatus) {
+                    setTextIfChanged(audioStatus, `● ${res.message || 'DASMO Virtual Microphone Ready'}`);
+                    audioStatus.style.color = 'var(--uber-green)';
+                }
             } else {
+                const msg = (res && res.message) || 'Setup cancelled or failed.';
                 if (lblEl) setTextIfChanged(lblEl, resetText);
+                if (audioStatus) {
+                    setTextIfChanged(audioStatus, `⚠ ${msg}`);
+                    audioStatus.style.color = 'var(--swiggy-orange)';
+                }
+                const descEl = document.getElementById('micMissingDesc');
+                if (descEl) setTextIfChanged(descEl, msg);
             }
-        } catch (_) {
-            if (lblEl) setTextIfChanged(lblEl, 'Error Launching Setup');
+        } catch (err) {
+            if (lblEl) setTextIfChanged(lblEl, resetText);
+            if (audioStatus) setTextIfChanged(audioStatus, `Error: ${err.message}`);
         }
         await checkDriverEnv();
-        if (activeDevice) {
+        if (activeDevice && res && res.success) {
             const addr = `${activeDevice.ip}:${activeDevice.port}`;
             window.dasmoAPI?.stopAudioBridge?.();
             setTimeout(() => window.dasmoAPI?.startAudioBridge?.(addr), 350);
@@ -937,9 +954,9 @@ function initHardwareControls() {
         runAudioDriverInstallUi(document.getElementById('lblBannerSetupMic'), 'Enable Phone Mic in Windows');
     });
 
-    // Single clean listener per driver button in Drivers tab (prevents duplicate UAC prompts)
-    const envText = document.getElementById('envStatusText');
-    const audioStatus = document.getElementById('audioDriverStatusText');
+    document.getElementById('btnInstallAudioDriver')?.addEventListener('click', () => {
+        runAudioDriverInstallUi(document.getElementById('btnInstallAudioDriver'), '1-Click Setup Mic');
+    });
 
     document.getElementById('btnInstallDeps')?.addEventListener('click', async () => {
         const btn = document.getElementById('btnInstallDeps');
@@ -963,55 +980,39 @@ function initHardwareControls() {
 
     document.getElementById('btnInstallCamDriver')?.addEventListener('click', async () => {
         const btn = document.getElementById('btnInstallCamDriver');
-        if (btn) setTextIfChanged(btn, 'Launching...');
+        if (btn) setTextIfChanged(btn, 'Installing...');
         try {
-            await window.dasmoAPI?.installCameraDriver();
+            const res = await window.dasmoAPI?.installCameraDriver();
             if (envText) {
-                setTextIfChanged(envText, '✓ Camera driver installer launched (Approve UAC prompt)');
-                envText.style.color = 'var(--uber-green)';
+                setTextIfChanged(envText, (res && res.message) || '✓ Camera driver configured!');
+                envText.style.color = res && res.success ? 'var(--uber-green)' : 'var(--swiggy-orange)';
             }
         } catch (e) {
             if (envText) setTextIfChanged(envText, `Error: ${e.message}`);
         }
-        setTimeout(() => { if (btn) setTextIfChanged(btn, 'Register Camera Driver'); }, 3000);
-        setTimeout(checkDriverEnv, 5000);
-        setTimeout(checkDriverEnv, 12000);
+        if (btn) setTextIfChanged(btn, 'Register Camera Driver');
+        await checkDriverEnv();
     });
 
     document.getElementById('btnConfigureDeviceNames')?.addEventListener('click', async () => {
         const btn = document.getElementById('btnConfigureDeviceNames');
         if (btn) setTextIfChanged(btn, 'Configuring...');
         try {
-            await window.dasmoAPI?.configureDeviceNames();
-            if (audioStatus) setTextIfChanged(audioStatus, '✓ Hardware branding setup launched!');
+            const res = await window.dasmoAPI?.configureDeviceNames();
+            if (audioStatus) setTextIfChanged(audioStatus, (res && res.message) || '✓ Hardware branding applied!');
         } catch (e) {
             if (audioStatus) setTextIfChanged(audioStatus, `Error: ${e.message}`);
         }
-        setTimeout(() => { if (btn) setTextIfChanged(btn, 'Brand All Devices'); }, 3000);
-        setTimeout(checkDriverEnv, 5000);
-        setTimeout(checkDriverEnv, 12000);
-    });
-
-    document.getElementById('btnInstallAudioDriver')?.addEventListener('click', async () => {
-        const btn = document.getElementById('btnInstallAudioDriver');
-        if (btn) setTextIfChanged(btn, 'Launching...');
-        try {
-            await window.dasmoAPI?.installAudioDriver();
-            if (audioStatus) setTextIfChanged(audioStatus, '✓ DASMO Virtual Mic setup launched (Approve UAC prompt)');
-        } catch (e) {
-            if (audioStatus) setTextIfChanged(audioStatus, `Error: ${e.message}`);
-        }
-        setTimeout(() => { if (btn) setTextIfChanged(btn, '1-Click Setup Mic'); }, 3000);
-        setTimeout(checkDriverEnv, 5000);
-        setTimeout(checkDriverEnv, 12000);
+        if (btn) setTextIfChanged(btn, 'Brand All Devices');
+        await checkDriverEnv();
     });
 
     document.getElementById('btnUninstallAudioDriver')?.addEventListener('click', async () => {
         if (!confirm('Completely uninstall DASMO Virtual Audio device from Windows?')) return;
         try {
-            await window.dasmoAPI?.uninstallAudioDriver();
-            if (audioStatus) setTextIfChanged(audioStatus, 'Uninstaller launched.');
-            setTimeout(checkDriverEnv, 5000);
+            const res = await window.dasmoAPI?.uninstallAudioDriver();
+            if (audioStatus) setTextIfChanged(audioStatus, (res && res.message) || 'Virtual audio removed.');
+            await checkDriverEnv();
         } catch (e) {
             if (audioStatus) setTextIfChanged(audioStatus, `Error: ${e.message}`);
         }
@@ -1364,7 +1365,7 @@ async function checkDesktopUpdates(isManual = false) {
 
     try {
         const updateInfo = await window.dasmoAPI.checkForUpdates();
-        const currentVer = (updateInfo && updateInfo.currentVersion) || (await window.dasmoAPI.getAppVersion?.()) || '1.7.4';
+        const currentVer = (updateInfo && updateInfo.currentVersion) || (await window.dasmoAPI.getAppVersion?.()) || '1.7.5';
         const modalCur = document.getElementById('modalCurrentVer');
         if (modalCur) setTextIfChanged(modalCur, `Current: v${currentVer}`);
 
