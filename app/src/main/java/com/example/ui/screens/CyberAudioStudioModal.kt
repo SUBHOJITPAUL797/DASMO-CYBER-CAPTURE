@@ -159,7 +159,7 @@ fun CyberAudioStudioModal(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "Phone Microphone Gain",
+                                    text = "Mic Gain (${stats.micDevice})",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp,
                                     color = SuperTextPrimary

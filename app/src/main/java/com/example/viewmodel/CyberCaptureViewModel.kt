@@ -101,6 +101,11 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
             }
         }
         viewModelScope.launch {
+            audioEngine.activeMicDeviceName.collect { micName ->
+                _stats.value = _stats.value.copy(micDevice = micName)
+            }
+        }
+        viewModelScope.launch {
             audioEngine.isHeadphoneConnected.collect { hasHp ->
                 _stats.value = _stats.value.copy(hasHeadphones = hasHp)
             }
@@ -245,6 +250,7 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
                     put("speaker_volume", cfg.speakerVolume)
                     put("audio_routing", cfg.audioRouting.name)
                     put("audio_routing_label", cfg.audioRouting.label)
+                    put("mic_device", stats.micDevice)
                     put("audio_output_device", stats.audioOutputDevice)
                     put("audio_output_name", stats.audioOutputDevice)
                     put("has_headphones", stats.hasHeadphones)
@@ -345,10 +351,14 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
         ensureServerStarted()
         cameraManager?.setStreamingEnabled(currentLifecycleOwner, currentPreviewView, true)
 
-        // 2. Start Audio Engine
+        // 2. Start Audio Engine (pure near-field mic + automatic external headset mic routing)
         audioEngine.setGain(_config.value.micGain)
         audioEngine.setMuted(_config.value.isMicMuted)
-        audioEngine.startMicCapture(viewModelScope)
+        audioEngine.startMicCapture(
+            scope = viewModelScope,
+            enableNoiseSuppression = _config.value.noiseSuppression,
+            enableEchoCancellation = _config.value.echoCancellation
+        )
         if (_config.value.isSpeakerEnabled) {
             audioEngine.initSpeakerPlayback(_config.value.audioRouting, _config.value.speakerVolume)
         }
@@ -439,6 +449,7 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
                     uptimeSeconds = uptime,
                     serverIp = ip,
                     wifiSsid = ssid,
+                    micDevice = audioEngine.activeMicDeviceName.value,
                     audioOutputDevice = audioEngine.connectedAudioDeviceName.value,
                     hasHeadphones = audioEngine.isHeadphoneConnected.value
                 )

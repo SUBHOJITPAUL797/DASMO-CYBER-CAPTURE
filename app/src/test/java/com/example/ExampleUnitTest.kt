@@ -28,6 +28,8 @@ class ExampleUnitTest {
     assertEquals(com.example.model.AudioRouting.AUTO, config.audioRouting)
     assertEquals(8080, config.serverPort)
     assertFalse(config.autoStartCapture)
+    assertFalse(config.noiseSuppression)
+    assertFalse(config.echoCancellation)
   }
 
   @Test

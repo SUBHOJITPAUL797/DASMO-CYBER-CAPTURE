@@ -1,4 +1,4 @@
-// DASMO CYBER CAPTURE // AirLink Studio Desktop Controller (v1.7.5)
+// DASMO CYBER CAPTURE // AirLink Studio Desktop Controller (v1.7.6)
 let activeDevice = null;
 let isVideoPaused = false;
 let isMicMuted = false;
@@ -102,7 +102,7 @@ function initWebcamBgControls() {
 }
 
 // ==============================================================================
-// STUDIO AI PHOTO CAPTURE & MATTING CONTROLLER (v1.7.5)
+// STUDIO AI PHOTO CAPTURE & MATTING CONTROLLER (v1.7.6)
 // ==============================================================================
 
 function renderStudioCanvas() {
@@ -1365,7 +1365,7 @@ async function checkDesktopUpdates(isManual = false) {
 
     try {
         const updateInfo = await window.dasmoAPI.checkForUpdates();
-        const currentVer = (updateInfo && updateInfo.currentVersion) || (await window.dasmoAPI.getAppVersion?.()) || '1.7.5';
+        const currentVer = (updateInfo && updateInfo.currentVersion) || (await window.dasmoAPI.getAppVersion?.()) || '1.7.6';
         const modalCur = document.getElementById('modalCurrentVer');
         if (modalCur) setTextIfChanged(modalCur, `Current: v${currentVer}`);
 

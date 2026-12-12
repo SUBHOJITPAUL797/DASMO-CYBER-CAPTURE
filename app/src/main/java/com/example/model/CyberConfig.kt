@@ -45,6 +45,7 @@ data class CyberStreamStats(
     val wifiSsid: String = "Wi-Fi LAN",
     val serverIp: String = "127.0.0.1",
     val serverPort: Int = 8080,
+    val micDevice: String = "Phone Mic",
     val audioOutputDevice: String = "Phone Speaker",
     val hasHeadphones: Boolean = false
 )
@@ -64,8 +65,8 @@ data class CyberConfig(
     // Audio capture settings (Phone Mic -> PC Input)
     val isMicMuted: Boolean = false,
     val micGain: Float = 1.0f,
-    val noiseSuppression: Boolean = true,
-    val echoCancellation: Boolean = true,
+    val noiseSuppression: Boolean = false,
+    val echoCancellation: Boolean = false,
     
     // Audio receiver (PC Call Audio -> Phone Speaker Output)
     val isSpeakerEnabled: Boolean = true,

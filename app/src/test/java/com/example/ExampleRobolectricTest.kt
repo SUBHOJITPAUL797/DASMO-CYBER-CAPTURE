@@ -18,4 +18,12 @@ class ExampleRobolectricTest {
     val appName = context.getString(R.string.app_name)
     assertEquals("DASMO CYBER CAPTURE", appName)
   }
+
+  @Test
+  fun `cyberAudioEngine initializes and releases cleanly`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val engine = com.example.audio.CyberAudioEngine(context)
+    assertEquals("Phone Mic", engine.activeMicDeviceName.value)
+    engine.release()
+  }
 }
