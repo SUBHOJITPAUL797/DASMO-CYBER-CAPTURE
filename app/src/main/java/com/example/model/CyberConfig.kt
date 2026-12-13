@@ -30,6 +30,16 @@ enum class AudioRouting(val label: String) {
     EARPIECE("Private Earpiece")
 }
 
+enum class StreamMode(
+    val label: String,
+    val cameraEnabled: Boolean,
+    val micEnabled: Boolean
+) {
+    CAMERA_MIC("Cam + Mic", true, true),
+    CAMERA_ONLY("Cam Only", true, false),
+    MIC_ONLY("Mic Only", false, true)
+}
+
 data class CyberStreamStats(
     val fps: Float = 0f,
     val bitrateKbps: Int = 0,
@@ -51,6 +61,7 @@ data class CyberStreamStats(
 )
 
 data class CyberConfig(
+    val streamMode: StreamMode = StreamMode.CAMERA_MIC,
     val resolution: StreamResolution = StreamResolution.HD_720P,
     val targetFps: Int = 60,
     val cameraFacing: CameraFacing = CameraFacing.BACK,

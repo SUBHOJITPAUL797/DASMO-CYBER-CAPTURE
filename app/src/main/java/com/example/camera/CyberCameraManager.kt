@@ -186,6 +186,17 @@ class CyberCameraManager(
         val provider = cameraProvider ?: return
         provider.unbindAll()
 
+        if (!currentConfig.streamMode.cameraEnabled) {
+            preview = null
+            imageAnalysis = null
+            camera = null
+            lastRealJpegBytes = null
+            _measuredFps.value = 0f
+            framesSinceLastUpdate = 0
+            Log.i("CyberCameraManager", "Camera unbound cleanly (Mic-Only stream mode)")
+            return
+        }
+
         val cameraSelector = if (currentConfig.cameraFacing == CameraFacing.FRONT) {
             CameraSelector.DEFAULT_FRONT_CAMERA
         } else {
@@ -214,7 +225,7 @@ class CyberCameraManager(
             preview?.setSurfaceProvider(it.surfaceProvider)
         }
 
-        if (isStreamingEnabled) {
+        if (isStreamingEnabled && currentConfig.streamMode.cameraEnabled) {
             // ImageAnalysis does NOT get Camera2Interop — it inherits FPS lock from Preview's CaptureSession
             imageAnalysis = ImageAnalysis.Builder()
                 .setResolutionSelector(resolutionSelector)
@@ -222,15 +233,20 @@ class CyberCameraManager(
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                 .build()
 
+            var lastFrozenPushMs = 0L
             imageAnalysis?.setAnalyzer(analysisExecutor) { imageProxy ->
                 try {
-                    if (!isStreamingEnabled) {
+                    if (!isStreamingEnabled || !currentConfig.streamMode.cameraEnabled) {
                         return@setAnalyzer
                     }
                     if (currentConfig.isVideoPaused) {
-                        val frozen = lastRealJpegBytes
-                        if (frozen != null) {
-                            onNewFrameAvailable(frozen)
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastFrozenPushMs >= 500L) {
+                            lastFrozenPushMs = nowMs
+                            val frozen = lastRealJpegBytes
+                            if (frozen != null) {
+                                onNewFrameAvailable(frozen)
+                            }
                         }
                         return@setAnalyzer
                     }
@@ -528,13 +544,16 @@ class CyberCameraManager(
         newConfig: CyberConfig
     ) {
         val needsRebind = (newConfig.cameraFacing != currentConfig.cameraFacing) ||
-                (newConfig.resolution != currentConfig.resolution)
+                (newConfig.resolution != currentConfig.resolution) ||
+                (newConfig.streamMode.cameraEnabled != currentConfig.streamMode.cameraEnabled)
 
         currentConfig = newConfig
 
         if (needsRebind) {
-            bindCameraUseCases(lifecycleOwner, previewView)
-        } else {
+            ContextCompat.getMainExecutor(context).execute {
+                bindCameraUseCases(lifecycleOwner, previewView)
+            }
+        } else if (newConfig.streamMode.cameraEnabled) {
             setTorch(newConfig.isTorchOn)
             setZoom(newConfig.zoomFactor)
         }

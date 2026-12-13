@@ -306,7 +306,8 @@ fun CyberDashboardScreen(
                     onOpenFiltersClick = { showFiltersModal = true },
                     onOpenAudioStudioClick = { showAudioModal = true },
                     onOpenQrPortalClick = { showWebPortalModal = true },
-                    onOpenSettingsClick = onNavigateToSettings
+                    onOpenSettingsClick = onNavigateToSettings,
+                    onSelectStreamMode = { mode -> viewModel.setStreamMode(mode) }
                 )
             }
         }

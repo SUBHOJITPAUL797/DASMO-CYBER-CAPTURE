@@ -46,7 +46,11 @@ class WakeServer extends EventEmitter {
                         const phoneIp = data.phone_ip || rinfo.address;
                         const port = data.port || 8080;
                         const phoneName = data.phone_name || data.device_name || `DASMO Phone (${phoneIp})`;
-                        this._handleWake(phoneIp, port, phoneName, 'UDP');
+                        this._handleWake(phoneIp, port, phoneName, 'UDP', {
+                            streamMode: data.stream_mode || 'CAMERA_MIC',
+                            isCameraEnabled: data.is_camera_enabled !== undefined ? !!data.is_camera_enabled : true,
+                            isMicEnabled: data.is_mic_enabled !== undefined ? !!data.is_mic_enabled : true
+                        });
                     }
                 } catch (e) {
                     console.warn('[WakeServer UDP] Error parsing message:', e.message);
@@ -102,9 +106,14 @@ class WakeServer extends EventEmitter {
                     const phoneIp = urlObj.searchParams.get('phone_ip') || clientIp;
                     const port = parseInt(urlObj.searchParams.get('port') || '8080', 10);
                     const phoneName = urlObj.searchParams.get('phone_name') || `DASMO Phone (${phoneIp})`;
+                    const streamMode = (urlObj.searchParams.get('stream_mode') || 'CAMERA_MIC').toUpperCase();
 
                     if (urlObj.pathname !== '/ping') {
-                        this._handleWake(phoneIp, port, phoneName, 'HTTP');
+                        this._handleWake(phoneIp, port, phoneName, 'HTTP', {
+                            streamMode,
+                            isCameraEnabled: streamMode !== 'MIC_ONLY',
+                            isMicEnabled: streamMode !== 'CAMERA_ONLY'
+                        });
                     }
 
                     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -131,18 +140,29 @@ class WakeServer extends EventEmitter {
         }
     }
 
-    _handleWake(phoneIp, port, phoneName, protocol) {
+    _handleWake(phoneIp, port, phoneName, protocol, wakeMeta = {}) {
         if (!phoneIp || phoneIp === '0.0.0.0') return;
         const now = Date.now();
         const key = `${phoneIp}:${port}`;
         const prev = this.lastWakeByIp.get(key) || 0;
-        if (now - prev < 1500) {
+        const modeChanged = wakeMeta.streamMode && this.lastModeByIp?.get(key) !== wakeMeta.streamMode;
+        if (!modeChanged && now - prev < 1500) {
             return;
         }
         this.lastWakeByIp.set(key, now);
+        if (!this.lastModeByIp) this.lastModeByIp = new Map();
+        if (wakeMeta.streamMode) this.lastModeByIp.set(key, wakeMeta.streamMode);
 
-        console.log(`[WakeServer] Received WAKE signal from ${phoneName} (${phoneIp}:${port}) via ${protocol}`);
-        this.emit('wake', { phoneIp, port, phoneName, protocol });
+        console.log(`[WakeServer] Received WAKE signal from ${phoneName} (${phoneIp}:${port}, mode=${wakeMeta.streamMode || 'CAMERA_MIC'}) via ${protocol}`);
+        this.emit('wake', {
+            phoneIp,
+            port,
+            phoneName,
+            protocol,
+            streamMode: wakeMeta.streamMode || 'CAMERA_MIC',
+            isCameraEnabled: wakeMeta.isCameraEnabled !== undefined ? wakeMeta.isCameraEnabled : true,
+            isMicEnabled: wakeMeta.isMicEnabled !== undefined ? wakeMeta.isMicEnabled : true
+        });
     }
 
     stop() {

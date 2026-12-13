@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.CameraFacing
 import com.example.model.CyberConfig
 import com.example.model.CyberFilter
+import com.example.model.StreamMode
 import com.example.ui.theme.SuperBorder
 import com.example.ui.theme.SuperBorderSoft
 import com.example.ui.theme.SuperCard
@@ -78,6 +79,7 @@ fun CyberControlDock(
     onOpenAudioStudioClick: () -> Unit,
     onOpenQrPortalClick: () -> Unit,
     onOpenSettingsClick: () -> Unit,
+    onSelectStreamMode: (StreamMode) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val startButtonBg by animateColorAsState(
@@ -217,6 +219,63 @@ fun CyberControlDock(
                 )
             }
 
+            // Stream Mode Segmented Switcher (Cam+Mic | Cam Only | Mic Only)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(SuperCardElevated)
+                    .border(1.dp, SuperBorderSoft, RoundedCornerShape(14.dp))
+                    .padding(4.dp)
+                    .testTag("stream_mode_selector"),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                StreamMode.entries.forEach { mode ->
+                    val selected = config.streamMode == mode
+                    val activeTint = when (mode) {
+                        StreamMode.CAMERA_MIC -> UberBlue
+                        StreamMode.CAMERA_ONLY -> SwiggyOrange
+                        StreamMode.MIC_ONLY -> UberEmerald
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) activeTint.copy(alpha = 0.22f) else Color.Transparent)
+                            .border(
+                                width = if (selected) 1.dp else 0.dp,
+                                color = if (selected) activeTint.copy(alpha = 0.55f) else Color.Transparent,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable { onSelectStreamMode(mode) }
+                            .padding(vertical = 7.dp, horizontal = 4.dp)
+                            .testTag("mode_${mode.name.lowercase()}")
+                    ) {
+                        Icon(
+                            imageVector = when (mode) {
+                                StreamMode.CAMERA_MIC -> Icons.Filled.GraphicEq
+                                StreamMode.CAMERA_ONLY -> Icons.Filled.Videocam
+                                StreamMode.MIC_ONLY -> Icons.Filled.Mic
+                            },
+                            contentDescription = mode.label,
+                            tint = if (selected) activeTint else SuperTextSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = mode.label,
+                            color = if (selected) SuperTextPrimary else SuperTextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             // Flagship Uber-Style Master Action Button
             Button(
                 onClick = onStartStopClick,
@@ -230,15 +289,22 @@ fun CyberControlDock(
                     .height(52.dp)
                     .testTag("btn_master_start_stop")
             ) {
+                val masterLabel = when {
+                    isStreaming && config.streamMode == StreamMode.MIC_ONLY -> "Stop Mic Stream"
+                    isStreaming && config.streamMode == StreamMode.CAMERA_ONLY -> "Stop Camera Stream"
+                    isStreaming -> "Stop Camera + Mic Stream"
+                    config.streamMode == StreamMode.MIC_ONLY -> "Start Mic Stream"
+                    else -> "Start Camera Stream"
+                }
                 Icon(
-                    imageVector = if (isStreaming) Icons.Filled.Stop else Icons.Filled.Videocam,
+                    imageVector = if (isStreaming) Icons.Filled.Stop else if (config.streamMode == StreamMode.MIC_ONLY) Icons.Filled.Mic else Icons.Filled.Videocam,
                     contentDescription = if (isStreaming) "Stop Stream" else "Start Stream",
                     tint = Color.White,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (isStreaming) "Stop Camera Stream" else "Start Camera Stream",
+                    text = masterLabel,
                     fontSize = 15.sp,
                     fontFamily = FontFamily.Default,
                     fontWeight = FontWeight.Bold,

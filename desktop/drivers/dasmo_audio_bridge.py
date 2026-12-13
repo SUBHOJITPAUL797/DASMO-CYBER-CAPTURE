@@ -55,19 +55,281 @@ else:
 SAMPLE_RATE = 48000
 SPEAKER_CHANNELS = 2  # High-Resolution Industry-Grade Stereo (Left + Right)
 MIC_CHANNELS = 1      # Virtual Microphone (Mono)
-BLOCK_SIZE = 960      # 20.0ms chunk size at 48kHz (WebRTC standard for jitter resilience & low latency)
+BLOCK_SIZE = 480      # 10.0ms native WASAPI quantum at 48kHz for ultra-low latency & jitter resilience
 
-WS_MIC_URL = f"ws://{PHONE_IP}:{PORT}/ws/mic"
-WS_SPEAKER_URL = f"ws://{PHONE_IP}:{PORT}/ws/speaker"
-AUDIO_FEED_URL = f"http://{PHONE_IP}:{PORT}/audio_feed"
 
-print("==========================================================", flush=True)
-print("  [AUDIO] DASMO CYBER CAPTURE // WEBSOCKET AUDIO ENGINE   ", flush=True)
-print(f"  Phone Target: {PHONE_IP}:{PORT}", flush=True)
-print(f"  [1] PC System Audio  ==>  Mobile Phone Speaker ({WS_SPEAKER_URL}) [48kHz STEREO]", flush=True)
-print(f"  [2] Phone Microphone ==>  PC Virtual Mic ({WS_MIC_URL})", flush=True)
-print(f"  Backend: {'PyAudioWPatch (Native WASAPI)' if HAS_PYAUDIO_WPATCH else 'sounddevice'}", flush=True)
-print("==========================================================", flush=True)
+def enable_realtime_windows_audio_timing():
+    """Requests 1ms Windows multimedia timer resolution so WASAPI & sleep loops don't jitter by 15.6ms."""
+    if os.name != 'nt':
+        return
+    try:
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    except Exception:
+        pass
+
+
+def boost_current_thread_priority():
+    """Elevates current Windows audio thread to Pro Audio / HIGHEST priority."""
+    if os.name != 'nt':
+        return None
+    try:
+        h_thread = ctypes.windll.kernel32.GetCurrentThread()
+        ctypes.windll.kernel32.SetThreadPriority(h_thread, 2)  # THREAD_PRIORITY_HIGHEST
+    except Exception:
+        pass
+    try:
+        task_idx = ctypes.c_uint(0)
+        return ctypes.windll.avrt.AvSetMmThreadCharacteristicsW("Pro Audio", ctypes.byref(task_idx))
+    except Exception:
+        return None
+
+
+def set_socket_low_latency(sock, tos=0xB8, sndbuf=32768, rcvbuf=65536):
+    """Configures TCP_NODELAY and Wi-Fi WMM/DSCP Voice priority for minimal audio packet jitter."""
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except Exception:
+        pass
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, sndbuf)
+    except Exception:
+        pass
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+    except Exception:
+        pass
+    try:
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, tos)
+    except Exception:
+        try:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, 0x10)
+        except Exception:
+            pass
+
+
+class StatefulResampler:
+    """
+    Phase-continuous multi-channel Int16 resampler.
+    Maintains the last input frame & fractional cursor across chunks so sample-rate
+    conversion (e.g. 48000Hz <-> 44100Hz) never produces chunk-boundary clicks or phase jumps.
+    """
+    def __init__(self, in_rate: int, out_rate: int, channels: int = 1):
+        self.in_rate = int(in_rate) if in_rate > 0 else SAMPLE_RATE
+        self.out_rate = int(out_rate) if out_rate > 0 else SAMPLE_RATE
+        self.channels = max(1, int(channels))
+        self.ratio = self.in_rate / float(self.out_rate)
+        self.last_frame = None
+        self.frac_pos = 0.0
+
+    def reset(self):
+        self.last_frame = None
+        self.frac_pos = 0.0
+
+    def process(self, frames: np.ndarray) -> np.ndarray:
+        """frames: np.ndarray of shape (N, channels) or (N,), dtype int16 or numeric."""
+        if frames is None or len(frames) == 0:
+            return np.zeros((0, self.channels), dtype=np.int16)
+
+        arr = np.asarray(frames, dtype=np.float32)
+        if arr.ndim == 1:
+            arr = arr.reshape(-1, 1)
+        if arr.shape[1] != self.channels:
+            if arr.shape[1] == 1 and self.channels > 1:
+                arr = np.repeat(arr, self.channels, axis=1)
+            elif arr.shape[1] > self.channels:
+                arr = arr[:, :self.channels]
+            else:
+                pad = np.zeros((arr.shape[0], self.channels - arr.shape[1]), dtype=np.float32)
+                arr = np.hstack((arr, pad))
+
+        if self.in_rate == self.out_rate:
+            self.last_frame = arr[-1:].copy()
+            self.frac_pos = 0.0
+            return np.clip(np.rint(arr), -32768, 32767).astype(np.int16)
+
+        if self.last_frame is not None:
+            buf = np.vstack((self.last_frame, arr))
+        else:
+            buf = arr
+
+        max_pos = len(buf) - 1.0
+        if max_pos <= 0.0 or self.frac_pos >= max_pos:
+            self.last_frame = buf[-1:].copy()
+            self.frac_pos = max(0.0, self.frac_pos - max(0.0, max_pos))
+            return np.zeros((0, self.channels), dtype=np.int16)
+
+        count = int(np.floor((max_pos - 1e-12 - self.frac_pos) / self.ratio)) + 1
+        positions = self.frac_pos + np.arange(count, dtype=np.float64) * self.ratio
+        idx0 = np.floor(positions).astype(np.int64)
+        idx1 = idx0 + 1
+        frac = (positions - idx0).astype(np.float32)[:, None]
+
+        out = buf[idx0] * (1.0 - frac) + buf[idx1] * frac
+
+        self.frac_pos = float(self.frac_pos + count * self.ratio - max_pos)
+        self.last_frame = buf[-1:].copy()
+        return np.clip(np.rint(out), -32768, 32767).astype(np.int16)
+
+
+class AdaptiveAudioRingBuffer:
+    """
+    Smooth real-time jitter buffer & soft-PLC (Packet Loss Concealment) for WASAPI audio playback.
+    Eliminates Wi-Fi voice breakage, clicks, and unbounded latency drift.
+    """
+    def __init__(self, sample_rate: int = 48000, channels: int = 2, prebuffer_ms: float = 30.0, max_cushion_ms: float = 120.0):
+        self.sample_rate = max(8000, int(sample_rate))
+        self.channels = max(1, int(channels))
+        self.capacity = max(self.sample_rate, 8192)
+        self.buffer = np.zeros((self.capacity, self.channels), dtype=np.float32)
+        self.read_idx = 0
+        self.write_idx = 0
+        self.available = 0
+        self.lock = threading.Lock()
+
+        self.start_prebuffer_frames = max(256, int(round(self.sample_rate * prebuffer_ms / 1000.0)))
+        self.target_frames = self.start_prebuffer_frames
+        self.high_watermark_frames = max(self.start_prebuffer_frames + 512, int(round(self.sample_rate * 0.085)))
+        self.max_cushion_frames = max(self.high_watermark_frames + 512, int(round(self.sample_rate * max_cushion_ms / 1000.0)))
+
+        self.buffering = True
+        self.need_fade_in = True
+        self.empty_runs = 0
+        self.last_out_frame = np.zeros((self.channels,), dtype=np.float32)
+        self.underrun_count = 0
+        self.trim_count = 0
+
+    def reset(self):
+        with self.lock:
+            self.read_idx = 0
+            self.write_idx = 0
+            self.available = 0
+            self.buffering = True
+            self.need_fade_in = True
+            self.empty_runs = 0
+            self.last_out_frame.fill(0.0)
+
+    def push(self, frames_int16: np.ndarray):
+        if frames_int16 is None or len(frames_int16) == 0:
+            return
+        arr = np.asarray(frames_int16, dtype=np.float32)
+        if arr.ndim == 1:
+            arr = arr.reshape(-1, 1)
+        if arr.shape[1] != self.channels:
+            if arr.shape[1] == 1:
+                arr = np.repeat(arr, self.channels, axis=1)
+            else:
+                arr = arr[:, :self.channels]
+
+        n = len(arr)
+        with self.lock:
+            if n >= self.capacity:
+                arr = arr[-self.capacity:]
+                n = self.capacity
+                self.read_idx = 0
+                self.write_idx = 0
+                self.available = 0
+
+            overflow = self.available + n - self.capacity
+            if overflow > 0:
+                self.read_idx = (self.read_idx + overflow) % self.capacity
+                self.available -= overflow
+                self.need_fade_in = True
+
+            first = min(n, self.capacity - self.write_idx)
+            self.buffer[self.write_idx:self.write_idx + first] = arr[:first]
+            rem = n - first
+            if rem > 0:
+                self.buffer[0:rem] = arr[first:]
+            self.write_idx = (self.write_idx + n) % self.capacity
+            self.available += n
+
+    def _consume_linear(self, count: int) -> np.ndarray:
+        first = min(count, self.capacity - self.read_idx)
+        if first == count:
+            out = self.buffer[self.read_idx:self.read_idx + first].copy()
+        else:
+            rem = count - first
+            out = np.vstack((self.buffer[self.read_idx:], self.buffer[0:rem]))
+        self.read_idx = (self.read_idx + count) % self.capacity
+        self.available -= count
+        return out
+
+    def read_int16(self, needed_frames: int) -> np.ndarray:
+        out = np.zeros((needed_frames, self.channels), dtype=np.float32)
+        with self.lock:
+            if self.buffering:
+                if self.available < self.start_prebuffer_frames:
+                    return out.astype(np.int16)
+                self.buffering = False
+                self.need_fade_in = True
+                self.empty_runs = 0
+
+            if self.available > self.max_cushion_frames:
+                # Severe Wi-Fi burst accumulated: jump cleanly to target latency and crossfade seam
+                drop = self.available - self.target_frames
+                self.read_idx = (self.read_idx + drop) % self.capacity
+                self.available -= drop
+                self.need_fade_in = True
+                self.trim_count += 1
+
+            if self.available >= needed_frames:
+                self.empty_runs = 0
+                # Gentle clock-skew time-compression (~2% faster pull) when cushion sits above high watermark
+                if self.available > self.high_watermark_frames:
+                    extra = max(1, min(needed_frames // 32, self.available - needed_frames))
+                    src_len = needed_frames + extra
+                    src = self._consume_linear(src_len)
+                    positions = np.linspace(0.0, src_len - 1.0, needed_frames, dtype=np.float64)
+                    idx0 = np.floor(positions).astype(np.int64)
+                    idx1 = np.minimum(idx0 + 1, src_len - 1)
+                    frac = (positions - idx0).astype(np.float32)[:, None]
+                    out = src[idx0] * (1.0 - frac) + src[idx1] * frac
+                    self.trim_count += 1
+                else:
+                    out = self._consume_linear(needed_frames)
+
+                if self.need_fade_in and needed_frames > 0:
+                    ramp_len = min(96, needed_frames)
+                    alpha = np.linspace(0.0, 1.0, ramp_len, endpoint=True, dtype=np.float32)[:, None]
+                    out[:ramp_len] = self.last_out_frame[None, :] * (1.0 - alpha) + out[:ramp_len] * alpha
+                    self.need_fade_in = False
+
+                self.last_out_frame = out[-1].copy()
+            elif self.available > 0:
+                n = self.available
+                part = self._consume_linear(n)
+                if self.need_fade_in:
+                    ramp_len = min(64, n)
+                    alpha = np.linspace(0.0, 1.0, ramp_len, endpoint=True, dtype=np.float32)[:, None]
+                    part[:ramp_len] = self.last_out_frame[None, :] * (1.0 - alpha) + part[:ramp_len] * alpha
+                    self.need_fade_in = False
+                out[:n] = part
+                # Soft-PLC exponential decay tail across remainder instead of harsh cliff-to-zero click
+                tail_len = needed_frames - n
+                tail_start = part[-1]
+                decay = np.power(0.92, np.arange(1, tail_len + 1, dtype=np.float32))[:, None]
+                out[n:] = tail_start[None, :] * decay
+                self.last_out_frame = out[-1].copy()
+                self.need_fade_in = True
+                self.empty_runs += 1
+                self.underrun_count += 1
+            else:
+                decay = np.power(0.90, np.arange(1, needed_frames + 1, dtype=np.float32))[:, None]
+                out = self.last_out_frame[None, :] * decay
+                self.last_out_frame = out[-1].copy()
+                self.need_fade_in = True
+                self.empty_runs += 1
+                self.underrun_count += 1
+                if self.empty_runs >= 5:
+                    self.buffering = True
+
+        return np.clip(np.rint(out), -32768, 32767).astype(np.int16)
+
+
+if HAS_PYAUDIO_WPATCH or HAS_SOUNDDEVICE:
+    WS_MIC_URL = f"ws://{PHONE_IP}:{PORT}/ws/mic"
+    WS_SPEAKER_URL = f"ws://{PHONE_IP}:{PORT}/ws/speaker"
+    AUDIO_FEED_URL = f"http://{PHONE_IP}:{PORT}/audio_feed"
 
 
 def ws_handshake(sock, endpoint, host, port):
@@ -156,12 +418,12 @@ class PcToPhoneSpeakerTransmitter:
 
     def _network_sender_loop(self):
         """Dedicated thread to send queued PCM chunks to phone with zero latency and smooth continuity."""
+        avrt_handle = boost_current_thread_priority()
         while self.running:
             sock = None
             try:
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+                set_socket_low_latency(sock, tos=0xB8, sndbuf=32768, rcvbuf=32768)
                 sock.settimeout(5)
                 sock.connect((self.ip, self.port))
                 sock.settimeout(None)
@@ -187,9 +449,9 @@ class PcToPhoneSpeakerTransmitter:
                     except queue.Empty:
                         continue
 
-                    # Real-time pacing: only trim if queue has severely backed up (> 16 chunks = 320ms stall)
-                    if self.audio_queue.qsize() > 16:
-                        while self.audio_queue.qsize() > 4:
+                    # Tight real-time latency guard: trim only if queue backed up > 10 chunks (~100ms)
+                    if self.audio_queue.qsize() > 10:
+                        while self.audio_queue.qsize() > 3:
                             try:
                                 self.audio_queue.get_nowait()
                             except Exception:
@@ -266,6 +528,7 @@ class PcToPhoneSpeakerTransmitter:
         self.current_device_name = loopback_dev['name']
         print(f"[+] Capturing PC system audio from: '{self.current_device_name}' ({dev_rate}Hz, {dev_channels}ch -> 48kHz Stereo)", flush=True)
 
+        loopback_resampler = StatefulResampler(dev_rate, SAMPLE_RATE, channels=2) if dev_rate != SAMPLE_RATE else None
         last_rms_log = 0.0
 
         def callback(in_data, frame_count, time_info, status):
@@ -290,14 +553,11 @@ class PcToPhoneSpeakerTransmitter:
                     right = np.clip(fr + 0.707 * c, -32768, 32767).astype(np.int16)
                     pcm_stereo = np.column_stack((left, right))
 
-                # Dynamic studio resampling if hardware sample rate != 48000Hz (e.g. 44100Hz or 96000Hz)
-                if dev_rate != SAMPLE_RATE and len(pcm_stereo) > 0:
-                    out_count = int(round(len(pcm_stereo) * SAMPLE_RATE / dev_rate))
-                    t_in = np.arange(len(pcm_stereo))
-                    t_out = np.linspace(0, len(pcm_stereo), out_count, endpoint=False)
-                    l_resampled = np.interp(t_out, t_in, pcm_stereo[:, 0]).astype(np.int16)
-                    r_resampled = np.interp(t_out, t_in, pcm_stereo[:, 1]).astype(np.int16)
-                    pcm_stereo = np.column_stack((l_resampled, r_resampled))
+                # Phase-continuous studio resampling if hardware sample rate != 48000Hz (e.g. 44100Hz or 96000Hz)
+                if loopback_resampler is not None and len(pcm_stereo) > 0:
+                    pcm_stereo = loopback_resampler.process(pcm_stereo)
+                    if len(pcm_stereo) == 0:
+                        return (None, pyaudio.paContinue)
 
                 # Periodic volume logging so user knows audio is actively captured
                 now = time.time()
@@ -309,8 +569,8 @@ class PcToPhoneSpeakerTransmitter:
 
                 pcm_bytes = pcm_stereo.tobytes()
 
-                # Low-latency non-blocking buffer push: only drop if severely backlogged (> 25 chunks = 500ms)
-                while self.audio_queue.qsize() >= 25:
+                # Low-latency non-blocking buffer push: trim stale chunks above ~120ms backlog
+                while self.audio_queue.qsize() >= 12:
                     try:
                         self.audio_queue.get_nowait()
                     except Exception:
@@ -324,13 +584,14 @@ class PcToPhoneSpeakerTransmitter:
 
             return (None, pyaudio.paContinue)
 
+        frames_per_cb = max(256, int(round(BLOCK_SIZE * dev_rate / SAMPLE_RATE)))
         stream = p.open(
             format=pyaudio.paInt16,
             channels=dev_channels,
             rate=dev_rate,
             input=True,
             input_device_index=loopback_dev['index'],
-            frames_per_buffer=BLOCK_SIZE,
+            frames_per_buffer=frames_per_cb,
             stream_callback=callback
         )
         print("[SUCCESS] PC Audio is now streaming to your Mobile Phone Speaker!", flush=True)
@@ -453,10 +714,13 @@ class PhoneMicToPcReceiver:
         candidates = self._candidate_virtual_cable_indices()
         return candidates[0] if candidates else None
 
-    def _open_virtual_mic_stream(self):
-        """Opens the virtual microphone bridge matching Windows MixFormat (handles 2ch Stereo & 44.1/48kHz!)."""
+    def _open_virtual_mic_stream(self, stream_callback=None):
+        """
+        Opens the virtual microphone bridge matching Windows MixFormat (handles 2ch Stereo & 44.1/48kHz!).
+        Prefers callback-driven WASAPI I/O for glitch-free playback when stream_callback is supplied.
+        """
         if not (HAS_PYAUDIO_WPATCH and GLOBAL_PA):
-            return None, 1, SAMPLE_RATE
+            return None, 1, SAMPLE_RATE, False
 
         p = GLOBAL_PA
         for dev_idx in self._candidate_virtual_cable_indices():
@@ -478,8 +742,25 @@ class PhoneMicToPcReceiver:
                     if ch < 1 or ch > max_ch or (ch, rate) in tried:
                         continue
                     tried.add((ch, rate))
+                    frames = max(240, int(round(BLOCK_SIZE * rate / SAMPLE_RATE)))
+                    if stream_callback is not None:
+                        try:
+                            stream = p.open(
+                                format=pyaudio.paInt16,
+                                channels=ch,
+                                rate=rate,
+                                output=True,
+                                frames_per_buffer=frames,
+                                output_device_index=dev_idx,
+                                stream_callback=stream_callback
+                            )
+                            host_api = p.get_host_api_info_by_index(d['hostApi'])['name']
+                            print(f"[+] Connected Phone Mic -> '{d['name']}' [{host_api} Callback] ({rate}Hz, {ch}ch, {frames}f)", flush=True)
+                            print(f"[DASMO_MIC_STATUS] ACTIVE {d['name']}", flush=True)
+                            return stream, ch, rate, True
+                        except Exception:
+                            pass
                     try:
-                        frames = max(256, int(round(BLOCK_SIZE * rate / SAMPLE_RATE)))
                         stream = p.open(
                             format=pyaudio.paInt16,
                             channels=ch,
@@ -489,38 +770,20 @@ class PhoneMicToPcReceiver:
                             output_device_index=dev_idx
                         )
                         host_api = p.get_host_api_info_by_index(d['hostApi'])['name']
-                        print(f"[+] Connected Phone Mic -> '{d['name']}' [{host_api}] ({rate}Hz, {ch}ch)", flush=True)
+                        print(f"[+] Connected Phone Mic -> '{d['name']}' [{host_api}] ({rate}Hz, {ch}ch, {frames}f)", flush=True)
                         print(f"[DASMO_MIC_STATUS] ACTIVE {d['name']}", flush=True)
-                        return stream, ch, rate
+                        return stream, ch, rate, False
                     except Exception:
                         continue
             except Exception:
                 continue
-        return None, 1, SAMPLE_RATE
+        return None, 1, SAMPLE_RATE, False
 
-    def _convert_mic_pcm(self, chunk_bytes, target_channels, target_rate):
-        """Converts incoming 48kHz Mono Int16 PCM to the target virtual device's channels & rate."""
-        if target_channels == 1 and target_rate == SAMPLE_RATE:
-            return chunk_bytes
-
-        mono = np.frombuffer(chunk_bytes, dtype=np.int16)
-        if len(mono) == 0:
-            return chunk_bytes
-
-        if target_rate != SAMPLE_RATE:
-            out_count = max(1, int(round(len(mono) * target_rate / SAMPLE_RATE)))
-            t_in = np.arange(len(mono))
-            t_out = np.linspace(0, len(mono), out_count, endpoint=False)
-            mono = np.interp(t_out, t_in, mono).astype(np.int16)
-
-        if target_channels == 1:
-            return mono.tobytes()
-        elif target_channels == 2:
-            return np.column_stack((mono, mono)).tobytes()
-        else:
-            return np.tile(mono[:, None], (1, target_channels)).tobytes()
+    def _create_mic_converter(self, target_ch, target_rate):
+        return StatefulResampler(SAMPLE_RATE, target_rate, target_ch)
 
     def _stream_mic(self):
+        boost_current_thread_priority()
         cable_dev_index = self._find_virtual_cable_index()
         if cable_dev_index is not None:
             if HAS_PYAUDIO_WPATCH and GLOBAL_PA:
@@ -537,7 +800,7 @@ class PhoneMicToPcReceiver:
         sock = None
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            set_socket_low_latency(sock, tos=0xB8, sndbuf=16384, rcvbuf=32768)
             sock.settimeout(4)
             sock.connect((self.ip, self.port))
             sock.settimeout(None)
@@ -563,8 +826,77 @@ class PhoneMicToPcReceiver:
 
     def _play_ws_mic(self, sock, dev_index):
         p = GLOBAL_PA if HAS_PYAUDIO_WPATCH else None
-        stream, target_ch, target_rate = self._open_virtual_mic_stream()
+        ring_ref = [None]
+        writer_stop = threading.Event()
+        writer_thread = None
 
+        def open_and_start_pipeline():
+            nonlocal writer_thread
+            writer_stop.clear()
+            tmp_ring = [None]
+            cb_channels = [2]
+
+            def output_callback(in_data, frame_count, time_info, status):
+                rb = tmp_ring[0]
+                if not self.running or rb is None:
+                    return (b"\x00" * (frame_count * cb_channels[0] * 2), pyaudio.paContinue)
+                pcm = rb.read_int16(frame_count)
+                return (pcm.tobytes(), pyaudio.paContinue)
+
+            # Determine target device format first via probe, then create ring before starting callback
+            s, ch, rate, is_cb = self._open_virtual_mic_stream(stream_callback=None)
+            if s is None:
+                return None, 1, SAMPLE_RATE, False, None, None
+
+            # Close non-callback probe stream so callback stream opens cleanly with initialized ring
+            cb_channels[0] = max(1, ch)
+            ring = AdaptiveAudioRingBuffer(sample_rate=rate, channels=ch, prebuffer_ms=30.0, max_cushion_ms=110.0)
+            tmp_ring[0] = ring
+            resampler = self._create_mic_converter(ch, rate)
+
+            try:
+                s.close()
+            except Exception:
+                pass
+
+            s, ch, rate, is_cb = self._open_virtual_mic_stream(stream_callback=output_callback)
+            if s is None:
+                return None, 1, SAMPLE_RATE, False, None, None
+
+            ring_ref[0] = ring
+            if is_cb:
+                s.start_stream()
+            else:
+                # Fallback paced Pro Audio writer thread if virtual audio host rejects callback mode
+                block_f = max(240, int(round(BLOCK_SIZE * rate / SAMPLE_RATE)))
+
+                def _blocking_writer(audio_stream, rb, stop_ev, bf):
+                    boost_current_thread_priority()
+                    period_s = bf / float(rate)
+                    next_t = time.perf_counter()
+                    while self.running and not stop_ev.is_set():
+                        pcm = rb.read_int16(bf)
+                        try:
+                            audio_stream.write(pcm.tobytes(), exception_on_underflow=False)
+                        except Exception:
+                            break
+                        next_t += period_s
+                        now_t = time.perf_counter()
+                        if next_t - now_t > 0.001:
+                            time.sleep(next_t - now_t - 0.0005)
+                        elif now_t - next_t > 0.05:
+                            next_t = now_t
+
+                writer_thread = threading.Thread(
+                    target=_blocking_writer,
+                    args=(s, ring, writer_stop, block_f),
+                    daemon=True
+                )
+                writer_thread.start()
+
+            return s, ch, rate, is_cb, ring, resampler
+
+        stream, target_ch, target_rate, is_cb, ring, resampler = open_and_start_pipeline()
         last_mic_log = 0.0
         last_dev_scan = time.time()
 
@@ -580,34 +912,43 @@ class PhoneMicToPcReceiver:
                     # Periodic auto-detection of virtual device if installed after startup
                     if stream is None and p and (now - last_dev_scan > 3.0):
                         last_dev_scan = now
-                        stream, target_ch, target_rate = self._open_virtual_mic_stream()
+                        stream, target_ch, target_rate, is_cb, ring, resampler = open_and_start_pipeline()
+
+                    # Re-check stream health if callback died
+                    if stream is not None and is_cb:
+                        try:
+                            if not stream.is_active():
+                                raise RuntimeError("WASAPI callback stream became inactive")
+                        except Exception as err:
+                            print(f"[*] Virtual mic callback restarting ({err})...", flush=True)
+                            writer_stop.set()
+                            try: stream.stop_stream(); stream.close()
+                            except Exception: pass
+                            stream, target_ch, target_rate, is_cb, ring, resampler = open_and_start_pipeline()
+
+                    arr = np.frombuffer(chunk, dtype=np.int16)
 
                     # Log peak activity
                     if now - last_mic_log > 2.5:
-                        arr = np.frombuffer(chunk, dtype=np.int16)
                         peak = int(np.max(np.abs(arr))) if len(arr) > 0 else 0
                         if peak > 150:
                             last_mic_log = now
                             if stream is not None:
-                                print(f"[DASMO MIC ACTIVE] Peak: {peak} / 32767 -> Relayed to 'DASMO Virtual Microphone' ({target_rate}Hz, {target_ch}ch)", flush=True)
+                                print(f"[DASMO MIC ACTIVE] Peak: {peak} / 32767 -> '{target_rate}Hz {target_ch}ch' (Buffered ~{int(ring.available * 1000 / max(1, target_rate))}ms, Underruns={ring.underrun_count})", flush=True)
                             else:
                                 print(f"[PHONE MIC ACTIVE] Peak: {peak} / 32767 (Waiting for DASMO Virtual Microphone driver setup)", flush=True)
 
-                    if stream is not None:
-                        try:
-                            out_bytes = self._convert_mic_pcm(chunk, target_ch, target_rate)
-                            stream.write(out_bytes, exception_on_underflow=False)
-                        except Exception as write_err:
-                            print(f"[*] Virtual mic stream interrupted ({write_err}), reopening...", flush=True)
-                            try:
-                                stream.stop_stream()
-                                stream.close()
-                            except Exception:
-                                pass
-                            stream = None
+                    if stream is not None and ring is not None and resampler is not None and len(arr) > 0:
+                        converted = resampler.process(arr)
+                        if len(converted) > 0:
+                            ring.push(converted)
                 except (ConnectionError, socket.error):
                     break
         finally:
+            writer_stop.set()
+            if writer_thread is not None:
+                try: writer_thread.join(timeout=0.3)
+                except Exception: pass
             if stream is not None:
                 try:
                     stream.stop_stream()
@@ -616,7 +957,7 @@ class PhoneMicToPcReceiver:
                     pass
 
     def _play_with_pyaudiowpatch(self, resp, dev_index):
-        stream, target_ch, target_rate = self._open_virtual_mic_stream()
+        stream, target_ch, target_rate, _ = self._open_virtual_mic_stream()
         if stream is None:
             print("[!] Virtual Microphone not detected. Mic muted to PC speakers to prevent echo loop.", flush=True)
             while self.running:
@@ -625,13 +966,16 @@ class PhoneMicToPcReceiver:
                     break
             return
 
+        resampler = self._create_mic_converter(target_ch, target_rate)
         try:
             while self.running:
-                chunk = resp.read(1920)
+                chunk = resp.read(960)
                 if not chunk:
                     break
-                out_bytes = self._convert_mic_pcm(chunk, target_ch, target_rate)
-                stream.write(out_bytes, exception_on_underflow=False)
+                arr = np.frombuffer(chunk, dtype=np.int16)
+                out_pcm = resampler.process(arr)
+                if len(out_pcm) > 0:
+                    stream.write(out_pcm.tobytes(), exception_on_underflow=False)
         finally:
             try:
                 stream.stop_stream()
@@ -652,20 +996,24 @@ class PhoneMicToPcReceiver:
         d = sd.query_devices(dev_index)
         target_ch = 2 if d.get('max_output_channels', 2) >= 2 else 1
         target_rate = int(round(d.get('default_samplerate', SAMPLE_RATE))) or SAMPLE_RATE
+        resampler = self._create_mic_converter(target_ch, target_rate)
         out_stream = sd.RawOutputStream(
             samplerate=target_rate,
             channels=target_ch,
             dtype='int16',
-            device=dev_index
+            device=dev_index,
+            blocksize=max(240, int(round(BLOCK_SIZE * target_rate / SAMPLE_RATE)))
         )
         out_stream.start()
         try:
             while self.running:
-                chunk = resp.read(1920)
+                chunk = resp.read(960)
                 if not chunk:
                     break
-                out_bytes = self._convert_mic_pcm(chunk, target_ch, target_rate)
-                out_stream.write(out_bytes)
+                arr = np.frombuffer(chunk, dtype=np.int16)
+                out_pcm = resampler.process(arr)
+                if len(out_pcm) > 0:
+                    out_stream.write(out_pcm.tobytes())
         finally:
             try:
                 out_stream.stop()
@@ -674,52 +1022,67 @@ class PhoneMicToPcReceiver:
                 pass
 
 
-speaker_relay = PcToPhoneSpeakerTransmitter(PHONE_IP, PORT)
-mic_receiver = PhoneMicToPcReceiver(PHONE_IP, PORT)
+def main():
+    enable_realtime_windows_audio_timing()
+    print("==========================================================", flush=True)
+    print("  [AUDIO] DASMO CYBER CAPTURE // WEBSOCKET AUDIO ENGINE   ", flush=True)
+    print(f"  Phone Target: {PHONE_IP}:{PORT}", flush=True)
+    print(f"  [1] PC System Audio  ==>  Mobile Phone Speaker ({WS_SPEAKER_URL}) [48kHz STEREO]", flush=True)
+    print(f"  [2] Phone Microphone ==>  PC Virtual Mic ({WS_MIC_URL}) [10ms Pro Audio + Jitter Guard]", flush=True)
+    print(f"  Backend: {'PyAudioWPatch (Native WASAPI)' if HAS_PYAUDIO_WPATCH else 'sounddevice'}", flush=True)
+    print("==========================================================", flush=True)
 
+    audio_mode = sys.argv[2].lower() if len(sys.argv) > 2 else "full"
+    speaker_relay = PcToPhoneSpeakerTransmitter(PHONE_IP, PORT) if audio_mode != "mic_only_no_speaker" else None
+    mic_receiver = PhoneMicToPcReceiver(PHONE_IP, PORT)
 
-def start_parent_watchdog():
-    """Monitors parent Electron process; exits cleanly if parent dies to prevent orphaned loopback locks."""
-    if os.name != 'nt':
-        return
+    def start_parent_watchdog():
+        """Monitors parent Electron process; exits cleanly if parent dies to avoid orphaned loopback locks."""
+        if os.name != 'nt':
+            return
+        try:
+            ppid = os.getppid()
+            if not ppid or ppid <= 4:
+                return
+            handle = ctypes.windll.kernel32.OpenProcess(0x00100000, False, ppid)
+            if not handle:
+                return
+
+            def _watch():
+                try:
+                    res = ctypes.windll.kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
+                    ctypes.windll.kernel32.CloseHandle(handle)
+                    if res == 0:
+                        if speaker_relay:
+                            speaker_relay.running = False
+                        mic_receiver.running = False
+                        os._exit(0)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_watch, daemon=True).start()
+        except Exception:
+            pass
+
+    start_parent_watchdog()
+
+    print("\n[*] DASMO Audio Bridge running. Audio synchronization active.", flush=True)
+    print("[*] Press Ctrl+C to stop.\n", flush=True)
+
     try:
-        ppid = os.getppid()
-        if not ppid or ppid <= 4:
-            return
-        handle = ctypes.windll.kernel32.OpenProcess(0x00100000, False, ppid)
-        if not handle:
-            return
-
-        def _watch():
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        print("\n[*] Stopping DASMO Audio Bridge...", flush=True)
+        if speaker_relay:
+            speaker_relay.running = False
+        mic_receiver.running = False
+        if GLOBAL_PA:
             try:
-                res = ctypes.windll.kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
-                ctypes.windll.kernel32.CloseHandle(handle)
-                if res == 0:
-                    speaker_relay.running = False
-                    mic_receiver.running = False
-                    os._exit(0)
+                GLOBAL_PA.terminate()
             except Exception:
                 pass
 
-        threading.Thread(target=_watch, daemon=True).start()
-    except Exception:
-        pass
 
-
-start_parent_watchdog()
-
-print("\n[*] DASMO Audio Bridge running. Audio synchronization active.", flush=True)
-print("[*] Press Ctrl+C to stop.\n", flush=True)
-
-try:
-    while True:
-        time.sleep(1)
-except KeyboardInterrupt:
-    print("\n[*] Stopping DASMO Audio Bridge...", flush=True)
-    speaker_relay.running = False
-    mic_receiver.running = False
-    if GLOBAL_PA:
-        try:
-            GLOBAL_PA.terminate()
-        except Exception:
-            pass
+if __name__ == "__main__":
+    main()

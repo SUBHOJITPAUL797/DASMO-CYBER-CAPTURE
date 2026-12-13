@@ -17,6 +17,7 @@ class ExampleUnitTest {
   @Test
   fun `test default CyberConfig settings`() {
     val config = com.example.model.CyberConfig()
+    assertEquals(com.example.model.StreamMode.CAMERA_MIC, config.streamMode)
     assertEquals(com.example.model.StreamResolution.HD_720P, config.resolution)
     assertEquals(60, config.targetFps)
     assertEquals(com.example.model.CameraFacing.BACK, config.cameraFacing)
@@ -30,6 +31,21 @@ class ExampleUnitTest {
     assertFalse(config.autoStartCapture)
     assertFalse(config.noiseSuppression)
     assertFalse(config.echoCancellation)
+  }
+
+  @Test
+  fun `test StreamMode hardware flags for simultaneous and solo modes`() {
+    val dual = com.example.model.StreamMode.CAMERA_MIC
+    assertTrue(dual.cameraEnabled)
+    assertTrue(dual.micEnabled)
+
+    val camOnly = com.example.model.StreamMode.CAMERA_ONLY
+    assertTrue(camOnly.cameraEnabled)
+    assertFalse(camOnly.micEnabled)
+
+    val micOnly = com.example.model.StreamMode.MIC_ONLY
+    assertFalse(micOnly.cameraEnabled)
+    assertTrue(micOnly.micEnabled)
   }
 
   @Test

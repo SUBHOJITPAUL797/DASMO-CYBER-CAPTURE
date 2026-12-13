@@ -19,6 +19,7 @@ import com.example.model.CyberConfig
 import com.example.model.CyberFilter
 import com.example.model.CyberStreamStats
 import com.example.model.PairedDevice
+import com.example.model.StreamMode
 import com.example.model.StreamResolution
 import com.example.network.CyberNsdBroadcaster
 import com.example.network.CyberStreamServer
@@ -197,12 +198,17 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
 
         if (cameraManager == null) {
             cameraManager = CyberCameraManager(getApplication()) { frameBytes ->
-                if (_isStreamingActive.value) {
+                if (_isStreamingActive.value && _config.value.streamMode.cameraEnabled) {
                     streamServer?.updateFrame(frameBytes)
                 }
             }
         }
-        cameraManager?.startCamera(lifecycleOwner, previewView, _config.value, streamingEnabled = _isStreamingActive.value)
+        cameraManager?.startCamera(
+            lifecycleOwner,
+            previewView,
+            _config.value,
+            streamingEnabled = _isStreamingActive.value && _config.value.streamMode.cameraEnabled
+        )
     }
 
     fun ensureServerStarted() {
@@ -233,6 +239,9 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
                     put("model", android.os.Build.MODEL)
                     put("manufacturer", android.os.Build.MANUFACTURER)
                     put("is_streaming", _isStreamingActive.value)
+                    put("stream_mode", cfg.streamMode.name)
+                    put("is_camera_enabled", cfg.streamMode.cameraEnabled)
+                    put("is_mic_enabled", cfg.streamMode.micEnabled)
                     put("fps", stats.fps)
                     put("mic_db", stats.micLevelDb)
                     put("battery_pct", stats.batteryPercent)
@@ -335,8 +344,43 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
             ensureServerStarted()
             val knownDevices = db.pairedDeviceDao().getAllDevicesDirect()
             val knownIps = knownDevices.map { it.ipAddress }.filter { it.isNotBlank() }
-            wakeClient.sendWakeSignal(knownIps, _config.value.serverPort, viewModelScope)
+            wakeClient.sendWakeSignal(knownIps, _config.value.serverPort, viewModelScope, _config.value.streamMode)
         }
+    }
+
+    fun setStreamMode(mode: StreamMode) {
+        if (_config.value.streamMode == mode) return
+        val prevMode = _config.value.streamMode
+        _config.value = _config.value.copy(
+            streamMode = mode,
+            isTorchOn = if (mode.cameraEnabled) _config.value.isTorchOn else false
+        )
+
+        val owner = currentLifecycleOwner
+        if (owner != null) {
+            cameraManager?.updateConfig(owner, currentPreviewView, _config.value)
+        }
+
+        if (_isStreamingActive.value) {
+            cameraManager?.setStreamingEnabled(currentLifecycleOwner, currentPreviewView, mode.cameraEnabled)
+            if (mode.micEnabled && !prevMode.micEnabled) {
+                audioEngine.setGain(_config.value.micGain)
+                audioEngine.setMuted(_config.value.isMicMuted)
+                audioEngine.startMicCapture(
+                    scope = viewModelScope,
+                    enableNoiseSuppression = _config.value.noiseSuppression,
+                    enableEchoCancellation = _config.value.echoCancellation
+                )
+                if (_config.value.isSpeakerEnabled) {
+                    audioEngine.initSpeakerPlayback(_config.value.audioRouting, _config.value.speakerVolume)
+                }
+            } else if (!mode.micEnabled && prevMode.micEnabled) {
+                audioEngine.stopMicCapture()
+                audioEngine.stopSpeakerPlayback()
+            }
+            triggerDesktopWake()
+        }
+        _toastMessage.value = "Mode: ${mode.label}"
     }
 
     fun startCapture() {
@@ -345,22 +389,28 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
         val app = getApplication<Application>()
         updateNetworkInfo()
 
+        val mode = _config.value.streamMode
         _isStreamingActive.value = true
 
-        // 1. Start Stream Server & enable CameraX frame analysis ONLY during active stream
+        // 1. Start Stream Server & enable CameraX frame analysis ONLY when camera mode is active
         ensureServerStarted()
-        cameraManager?.setStreamingEnabled(currentLifecycleOwner, currentPreviewView, true)
+        cameraManager?.setStreamingEnabled(currentLifecycleOwner, currentPreviewView, mode.cameraEnabled)
 
-        // 2. Start Audio Engine (pure near-field mic + automatic external headset mic routing)
-        audioEngine.setGain(_config.value.micGain)
-        audioEngine.setMuted(_config.value.isMicMuted)
-        audioEngine.startMicCapture(
-            scope = viewModelScope,
-            enableNoiseSuppression = _config.value.noiseSuppression,
-            enableEchoCancellation = _config.value.echoCancellation
-        )
-        if (_config.value.isSpeakerEnabled) {
-            audioEngine.initSpeakerPlayback(_config.value.audioRouting, _config.value.speakerVolume)
+        // 2. Start Audio Engine ONLY when mic mode is active (pure near-field mic + automatic external headset mic routing)
+        if (mode.micEnabled) {
+            audioEngine.setGain(_config.value.micGain)
+            audioEngine.setMuted(_config.value.isMicMuted)
+            audioEngine.startMicCapture(
+                scope = viewModelScope,
+                enableNoiseSuppression = _config.value.noiseSuppression,
+                enableEchoCancellation = _config.value.echoCancellation
+            )
+            if (_config.value.isSpeakerEnabled) {
+                audioEngine.initSpeakerPlayback(_config.value.audioRouting, _config.value.speakerVolume)
+            }
+        } else {
+            audioEngine.stopMicCapture()
+            audioEngine.stopSpeakerPlayback()
         }
 
         // 3. Start NSD Discovery
@@ -383,7 +433,7 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
 
         triggerDesktopWake()
 
-        _toastMessage.value = "Air Link Broadcasting on http://${_stats.value.serverIp}:${_config.value.serverPort}"
+        _toastMessage.value = "${mode.label} Active on http://${_stats.value.serverIp}:${_config.value.serverPort}"
     }
 
     fun stopCapture() {
@@ -431,10 +481,12 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
                 val (battPct, battTemp) = NetworkUtils.getBatteryInfo(app)
                 val ip = NetworkUtils.getLocalIpAddress(app)
                 val ssid = NetworkUtils.getWifiSsid(app)
-                val fps = cameraManager?.measuredFps?.value ?: 0f
+                val fps = if (_config.value.streamMode.cameraEnabled && !_config.value.isVideoPaused) {
+                    cameraManager?.measuredFps?.value ?: 0f
+                } else 0f
                 val kbps = streamServer?.bitrateKbpsFlow?.value ?: 0
                 val clients = streamServer?.connectedClientsFlow?.value ?: 0
-                val micDb = audioEngine.micDbLevel.value
+                val micDb = if (_config.value.streamMode.micEnabled) audioEngine.micDbLevel.value else -60f
                 val uptime = (System.currentTimeMillis() - sessionStartTime) / 1000
 
                 _stats.value = _stats.value.copy(
@@ -457,7 +509,7 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
                 // If stream is active but PC companion hasn't connected yet, silently pulse wake every 4s
                 if (clients == 0 && uptime > 0 && uptime % 4L == 0L) {
                     val knownIps = db.pairedDeviceDao().getAllDevicesDirect().map { it.ipAddress }.filter { it.isNotBlank() }
-                    wakeClient.sendWakeSignal(knownIps, _config.value.serverPort, viewModelScope)
+                    wakeClient.sendWakeSignal(knownIps, _config.value.serverPort, viewModelScope, _config.value.streamMode)
                 }
 
                 delay(1000)
@@ -641,6 +693,16 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
                 "resolution" -> {
                     try {
                         setResolution(StreamResolution.valueOf(value))
+                    } catch (_: Exception) {}
+                }
+                "mode" -> {
+                    try {
+                        val parsed = when (value.trim().uppercase()) {
+                            "CAMERA_ONLY", "CAM_ONLY", "VIDEO_ONLY" -> StreamMode.CAMERA_ONLY
+                            "MIC_ONLY", "AUDIO_ONLY" -> StreamMode.MIC_ONLY
+                            else -> StreamMode.CAMERA_MIC
+                        }
+                        setStreamMode(parsed)
                     } catch (_: Exception) {}
                 }
             }

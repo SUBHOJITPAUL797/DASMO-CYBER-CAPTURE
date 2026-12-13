@@ -69,14 +69,12 @@ except ImportError:
 try:
     import cv2
 except ImportError:
-    print("[ERROR] OpenCV not installed. Run: pip install opencv-python", flush=True)
-    sys.exit(1)
+    cv2 = None
 
 try:
     import pyvirtualcam
 except ImportError:
-    print("[ERROR] pyvirtualcam not installed. Run: pip install pyvirtualcam", flush=True)
-    sys.exit(1)
+    pyvirtualcam = None
 
 RAW_ARG = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
 if ":" in RAW_ARG:
@@ -104,14 +102,41 @@ INIT_MODE = "color" if RAW_BG_MODE in ["color", "white", "blue", "red"] else "ra
 WS_URL   = f"ws://{PHONE_IP}:{PORT}/ws/video"
 HTTP_URL = f"http://{PHONE_IP}:{PORT}/video_feed"
 
-print("==========================================================", flush=True)
-print("  [CAM] DASMO CYBER CAPTURE // 60 FPS WEBSOCKET DRIVER   ", flush=True)
-print(f"  Phone Target: {PHONE_IP}:{PORT}", flush=True)
-print(f"  Stream URL:   {WS_URL}", flush=True)
-print(f"  Target Clock: {TARGET_FPS} FPS (Ultra-Smooth Zero-Lag)", flush=True)
-print(f"  SIMD Engine:  {'simplejpeg (libjpeg-turbo direct RGB)' if HAS_SIMPLEJPEG else 'OpenCV fallback'}", flush=True)
-print(f"  AI Background: {'ACTIVE (' + str(INIT_COLOR) + ')' if INIT_MODE == 'color' else 'RAW (Ready)'}", flush=True)
-print("==========================================================", flush=True)
+
+def enable_realtime_windows_timer():
+    """Requests 1ms Windows multimedia timer so 60 FPS frame sleep aligns cleanly (eliminates 15.6ms jitter)."""
+    if os.name != 'nt':
+        return
+    try:
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    except Exception:
+        pass
+
+
+def boost_video_thread_priority():
+    if os.name != 'nt':
+        return
+    try:
+        h_thread = ctypes.windll.kernel32.GetCurrentThread()
+        ctypes.windll.kernel32.SetThreadPriority(h_thread, 1)  # THREAD_PRIORITY_ABOVE_NORMAL
+    except Exception:
+        pass
+
+
+def extract_latest_jpeg_from_buffer(buf: bytes):
+    """Finds and returns ONLY the newest complete JPEG frame in buf plus unparsed remainder (zero stale queue)."""
+    latest_jpeg = None
+    search_pos = 0
+    while True:
+        start = buf.find(b'\xff\xd8', search_pos)
+        if start == -1:
+            tail = buf[search_pos:] if latest_jpeg is not None else b""
+            return latest_jpeg, tail
+        end = buf.find(b'\xff\xd9', start + 2)
+        if end == -1:
+            return latest_jpeg, buf[start:]
+        latest_jpeg = bytes(buf[start:end + 2])
+        search_pos = end + 2
 
 
 class AIBgSegmenter:
@@ -172,7 +197,7 @@ class AIBgSegmenter:
                 frame = self.latest_raw_frame
 
             if mode != "color" or frame is None or self.net is None:
-                time.sleep(0.015)
+                time.sleep(0.05)
                 continue
 
             try:
@@ -255,8 +280,6 @@ class AIBgSegmenter:
 
 
 
-ai_segmenter = AIBgSegmenter(initial_mode=INIT_MODE, initial_color=INIT_COLOR)
-
 current_freeze_frame = None
 freeze_lock = threading.Lock()
 
@@ -295,10 +318,6 @@ def stdin_control_loop(segmenter):
                 print("[VirtualCam] Resumed live camera stream", flush=True)
         except Exception:
             time.sleep(0.1)
-
-
-stdin_thread = threading.Thread(target=stdin_control_loop, args=(ai_segmenter,), daemon=True)
-stdin_thread.start()
 
 
 
@@ -350,13 +369,15 @@ class WebSocketJpegGrabber:
             raise ConnectionError(f"WS handshake failed: {resp[:200]}")
 
     def _recv_exact(self, sock, n):
-        buf = b""
-        while len(buf) < n:
-            chunk = sock.recv(n - len(buf))
-            if not chunk:
+        buf = bytearray(n)
+        view = memoryview(buf)
+        pos = 0
+        while pos < n:
+            chunk_len = sock.recv_into(view[pos:])
+            if not chunk_len:
                 raise ConnectionError("Socket closed mid-frame")
-            buf += chunk
-        return buf
+            pos += chunk_len
+        return bytes(buf)
 
     def _read_ws_frame(self, sock):
         header = self._recv_exact(sock, 2)
@@ -368,20 +389,22 @@ class WebSocketJpegGrabber:
         elif payload_len == 127:
             payload_len = struct.unpack("!Q", self._recv_exact(sock, 8))[0]
         mask_key = self._recv_exact(sock, 4) if masked else None
-        payload = bytearray(self._recv_exact(sock, payload_len))
-        if masked and mask_key:
-            for i in range(len(payload)):
-                payload[i] ^= mask_key[i % 4]
+        payload = self._recv_exact(sock, payload_len)
+        if masked and mask_key and payload:
+            mask_bytes = (mask_key * ((len(payload) // 4) + 1))[:len(payload)]
+            payload = np.bitwise_xor(np.frombuffer(payload, dtype=np.uint8), np.frombuffer(mask_bytes, dtype=np.uint8)).tobytes()
         if opcode == 8:
             raise ConnectionError("Server sent WS close frame")
-        return bytes(payload) if opcode == 2 else None
+        return payload if opcode == 2 else None
 
     def _run(self):
+        boost_video_thread_priority()
         while self.running:
             sock = None
             try:
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
                 sock.settimeout(5)
                 sock.connect((self.ip, self.port))
                 sock.settimeout(15)
@@ -442,29 +465,24 @@ class MjpegJpegGrabber:
         self.thread.start()
 
     def _run(self):
+        boost_video_thread_priority()
         while self.running:
             try:
                 req = urllib.request.Request(self.url)
                 req.add_header("User-Agent", "DASMO-CYBER-CAPTURE-Desktop")
                 with urllib.request.urlopen(req, timeout=6) as resp:
                     print("[+] MJPEG fallback connected", flush=True)
-                    buf = b""
+                    buf = bytearray()
                     while self.running:
-                        chunk = resp.read(8192)
+                        chunk = resp.read(16384)
                         if not chunk:
                             break
-                        buf += chunk
-                        while True:
-                            start = buf.find(b'\xff\xd8')
-                            if start == -1:
-                                buf = b""
-                                break
-                            end = buf.find(b'\xff\xd9', start + 2)
-                            if end == -1:
-                                buf = buf[start:]
-                                break
-                            jpeg_data = buf[start:end + 2]
-                            buf = buf[end + 2:]
+                        buf.extend(chunk)
+                        jpeg_data, rem = extract_latest_jpeg_from_buffer(buf)
+                        buf = bytearray(rem)
+                        if len(buf) > 524288:
+                            buf.clear()
+                        if jpeg_data:
                             rgb_frame = decode_jpeg_to_rgb(jpeg_data)
                             if rgb_frame is not None:
                                 with self.lock:
@@ -484,96 +502,119 @@ class MjpegJpegGrabber:
         self.running = False
 
 
-print("[*] Connecting via WebSocket (zero green-screen mode)...")
-grabber = WebSocketJpegGrabber(PHONE_IP, PORT)
-start_parent_watchdog(on_parent_exit=grabber.release)
+def run_virtual_camera():
+    if cv2 is None:
+        print("[ERROR] OpenCV not installed. Run: pip install opencv-python", flush=True)
+        sys.exit(1)
+    if pyvirtualcam is None:
+        print("[ERROR] pyvirtualcam not installed. Run: pip install pyvirtualcam", flush=True)
+        sys.exit(1)
 
-for _ in range(120):
-    if grabber.has_first_frame:
-        break
-    time.sleep(0.1)
+    enable_realtime_windows_timer()
+    boost_video_thread_priority()
 
-if not grabber.has_first_frame:
-    print("[!] WebSocket: waiting on first frame, trying MJPEG fallback...")
-    grabber.release()
-    grabber = MjpegJpegGrabber(HTTP_URL)
+    print("==========================================================", flush=True)
+    print("  [CAM] DASMO CYBER CAPTURE // 60 FPS WEBSOCKET DRIVER   ", flush=True)
+    print(f"  Phone Target: {PHONE_IP}:{PORT}", flush=True)
+    print(f"  Stream URL:   {WS_URL}", flush=True)
+    print(f"  Target Clock: {TARGET_FPS} FPS (1ms MMTimer Ultra-Low Latency)", flush=True)
+    print(f"  SIMD Engine:  {'simplejpeg (libjpeg-turbo direct RGB)' if HAS_SIMPLEJPEG else 'OpenCV fallback'}", flush=True)
+    print(f"  AI Background: {'ACTIVE (' + str(INIT_COLOR) + ')' if INIT_MODE == 'color' else 'RAW (Ready)'}", flush=True)
+    print("==========================================================", flush=True)
+
+    ai_segmenter = AIBgSegmenter(initial_mode=INIT_MODE, initial_color=INIT_COLOR)
+    stdin_thread = threading.Thread(target=stdin_control_loop, args=(ai_segmenter,), daemon=True)
+    stdin_thread.start()
+
+    print("[*] Connecting via WebSocket (zero green-screen mode)...")
+    grabber = WebSocketJpegGrabber(PHONE_IP, PORT)
+    start_parent_watchdog(on_parent_exit=grabber.release)
+
     for _ in range(120):
         if grabber.has_first_frame:
             break
-        time.sleep(0.1)
+        time.sleep(0.05)
 
-ret, initial_frame = grabber.read()
-if not ret or initial_frame is None:
-    print(f"[ERROR] No frame from {PHONE_IP}:{PORT}. Is DASMO app running?")
-    grabber.release()
-    sys.exit(1)
+    if not grabber.has_first_frame:
+        print("[!] WebSocket: waiting on first frame, trying MJPEG fallback...")
+        grabber.release()
+        grabber = MjpegJpegGrabber(HTTP_URL)
+        for _ in range(120):
+            if grabber.has_first_frame:
+                break
+            time.sleep(0.05)
 
-h, w = initial_frame.shape[:2]
-print(f"[+] Stream: {w}x{h}")
-print("[+] Launching Windows Virtual Camera (DASMO CAMERA)...")
+    ret, initial_frame = grabber.read()
+    if not ret or initial_frame is None:
+        print(f"[ERROR] No frame from {PHONE_IP}:{PORT}. Is DASMO app running?")
+        grabber.release()
+        sys.exit(1)
 
+    h, w = initial_frame.shape[:2]
+    print(f"[+] Stream: {w}x{h}")
+    print("[+] Launching Windows Virtual Camera (DASMO CAMERA)...")
 
-def stream_loop(cam_instance):
-    print(f"\n[SUCCESS] Virtual Camera ACTIVE: '{cam_instance.device}' @ {TARGET_FPS} FPS", flush=True)
-    print("[*] WhatsApp / Zoom / Teams / OBS -> Settings -> Camera", flush=True)
-    print(f"[*]   Select: '{cam_instance.device}'", flush=True)
-    print(f"[*] Pure 60 FPS zero-lag video active!\n", flush=True)
-    target_w = cam_instance.width
-    target_h = cam_instance.height
-    last_valid_frame = None
-    while True:
-        with freeze_lock:
-            frozen = current_freeze_frame
+    def stream_loop(cam_instance):
+        print(f"\n[SUCCESS] Virtual Camera ACTIVE: '{cam_instance.device}' @ {TARGET_FPS} FPS", flush=True)
+        print("[*] WhatsApp / Zoom / Teams / OBS -> Settings -> Camera", flush=True)
+        print(f"[*]   Select: '{cam_instance.device}'", flush=True)
+        print(f"[*] Pure 60 FPS zero-lag video active!\n", flush=True)
+        target_w = cam_instance.width
+        target_h = cam_instance.height
+        last_valid_frame = None
+        while True:
+            with freeze_lock:
+                frozen = current_freeze_frame
 
-        if frozen is not None:
-            if frozen.shape[1] != target_w or frozen.shape[0] != target_h:
-                frozen = cv2.resize(frozen, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
-            cam_instance.send(frozen)
+            if frozen is not None:
+                if frozen.shape[1] != target_w or frozen.shape[0] != target_h:
+                    frozen = cv2.resize(frozen, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+                cam_instance.send(frozen)
+                cam_instance.sleep_until_next_frame()
+                continue
+
+            r, f = grabber.read()
+            if r and f is not None:
+                if f.shape[1] != target_w or f.shape[0] != target_h:
+                    f = cv2.resize(f, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+
+                ai_segmenter.update_raw_frame(f)
+                f = ai_segmenter.apply_background(f)
+
+                last_valid_frame = f
+                cam_instance.send(f)
+            elif last_valid_frame is not None:
+                cam_instance.send(last_valid_frame)
+            else:
+                time.sleep(0.002)
+                continue
             cam_instance.sleep_until_next_frame()
-            continue
 
-        r, f = grabber.read()
-        if r and f is not None:
-            if f.shape[1] != target_w or f.shape[0] != target_h:
-                f = cv2.resize(f, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
-
-            # Feed frame to AI segmentation worker
-            ai_segmenter.update_raw_frame(f)
-
-            # Apply live background replacement (White / Blue / Custom)
-            f = ai_segmenter.apply_background(f)
-
-            last_valid_frame = f
-            cam_instance.send(f)
-        elif last_valid_frame is not None:
-            cam_instance.send(last_valid_frame)
-        else:
-            time.sleep(0.002)
-            continue
-        cam_instance.sleep_until_next_frame()
-
-
-launched = False
-for device_name in ["DASMO CAMERA", "DASMO CYBER CAPTURE", "Unity Video Capture", None]:
-    if launched:
-        break
-    try:
-        kwargs = {'width': w, 'height': h, 'fps': TARGET_FPS, 'fmt': pyvirtualcam.PixelFormat.RGB}
-        if device_name:
-            kwargs['device'] = device_name
-        with pyvirtualcam.Camera(**kwargs) as cam:
+    launched = False
+    for device_name in ["DASMO CAMERA", "DASMO CYBER CAPTURE", "Unity Video Capture", None]:
+        if launched:
+            break
+        try:
+            kwargs = {'width': w, 'height': h, 'fps': TARGET_FPS, 'fmt': pyvirtualcam.PixelFormat.RGB}
+            if device_name:
+                kwargs['device'] = device_name
+            with pyvirtualcam.Camera(**kwargs) as cam:
+                launched = True
+                stream_loop(cam)
+        except KeyboardInterrupt:
             launched = True
-            stream_loop(cam)
-    except KeyboardInterrupt:
-        launched = True
-        break
-    except Exception as e:
-        print(f"[*] '{device_name}' unavailable ({type(e).__name__}), trying next...", flush=True)
-        continue
+            break
+        except Exception as e:
+            print(f"[*] '{device_name}' unavailable ({type(e).__name__}), trying next...", flush=True)
+            continue
 
-if not launched:
-    print("\n[ERROR] No virtual camera backend found.")
-    print("[*] Fix: Run 'install_dasmo_camera.bat' as Administrator, or install OBS Studio.")
+    if not launched:
+        print("\n[ERROR] No virtual camera backend found.")
+        print("[*] Fix: Run 'install_dasmo_camera.bat' as Administrator, or install OBS Studio.")
 
-grabber.release()
-print("[*] DASMO Virtual Camera closed.")
+    grabber.release()
+    print("[*] DASMO Virtual Camera closed.")
+
+
+if __name__ == "__main__":
+    run_virtual_camera()

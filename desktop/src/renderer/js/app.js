@@ -1,8 +1,12 @@
-// DASMO CYBER CAPTURE // AirLink Studio Desktop Controller (v1.7.6)
+// DASMO CYBER CAPTURE // AirLink Studio Desktop Controller (v1.7.7)
 let activeDevice = null;
 let isVideoPaused = false;
 let isMicMuted = false;
 let isSpeakerOn = true;
+let isCameraEnabled = true;
+let isMicEnabled = true;
+let currentStreamMode = 'CAMERA_MIC';
+let lastSyncedBridgeMode = null;
 let isDriverRunning = false;
 let isAudioRelayRunning = false;
 let statusPollInterval = null;
@@ -31,10 +35,31 @@ function cacheDomElements() {
         'btnMuteMic', 'lblMuteMic', 'btnSpeaker', 'lblSpeaker',
         'sliderGain', 'valGain', 'sliderSpeakerVol', 'valSpeakerVol',
         'txtAudioOutputDevice', 'btnAutoAudio', 'btnLoudspeaker', 'btnEarpiece',
-        'btnStartDriver', 'lblDriverBtn', 'btnStartAudioRelay', 'lblAudioRelayBtn'
+        'btnStartDriver', 'lblDriverBtn', 'btnStartAudioRelay', 'lblAudioRelayBtn',
+        'btnModeCamMic', 'btnModeCamOnly', 'btnModeMicOnly'
     ];
     for (const id of ids) {
         domCache[id] = document.getElementById(id);
+    }
+}
+
+function updateStreamModeUI(modeStr) {
+    const mode = (modeStr || 'CAMERA_MIC').toUpperCase();
+    currentStreamMode = mode;
+    isCameraEnabled = mode !== 'MIC_ONLY';
+    isMicEnabled = mode !== 'CAMERA_ONLY';
+
+    const map = [
+        [domCache.btnModeCamMic, mode === 'CAMERA_MIC'],
+        [domCache.btnModeCamOnly, mode === 'CAMERA_ONLY'],
+        [domCache.btnModeMicOnly, mode === 'MIC_ONLY']
+    ];
+    for (const [el, active] of map) {
+        if (!el) continue;
+        el.classList.toggle('hud-btn-primary', active);
+    }
+    if (domCache.hudResolution && !isCameraEnabled) {
+        setTextIfChanged(domCache.hudResolution, 'Mic-Only · 48kHz Audio');
     }
 }
 
@@ -102,7 +127,7 @@ function initWebcamBgControls() {
 }
 
 // ==============================================================================
-// STUDIO AI PHOTO CAPTURE & MATTING CONTROLLER (v1.7.6)
+// STUDIO AI PHOTO CAPTURE & MATTING CONTROLLER (v1.7.7)
 // ==============================================================================
 
 function renderStudioCanvas() {
@@ -533,6 +558,12 @@ function initDeviceDiscovery() {
                     ip: ip,
                     port: port,
                     name: wakeInfo.phoneName || `DASMO Phone (${ip})`,
+                    status: {
+                        is_streaming: true,
+                        stream_mode: wakeInfo.streamMode || 'CAMERA_MIC',
+                        is_camera_enabled: wakeInfo.isCameraEnabled !== undefined ? !!wakeInfo.isCameraEnabled : true,
+                        is_mic_enabled: wakeInfo.isMicEnabled !== undefined ? !!wakeInfo.isMicEnabled : true
+                    },
                     streamUrl: `http://${ip}:${port}/video_feed`,
                     snapshotUrl: `http://${ip}:${port}/snapshot.jpg`,
                     audioUrl: `http://${ip}:${port}/audio_feed`,
@@ -793,11 +824,21 @@ function connectToDevice(device, options = {}) {
     if (domCache.pulseDot) domCache.pulseDot.style.background = 'var(--uber-green)';
     setTextIfChanged(domCache.txtLiveStatus, 'AirLink Active');
 
+    const wantCam = device.status?.is_camera_enabled !== undefined ? !!device.status.is_camera_enabled : true;
+    const wantMic = device.status?.is_mic_enabled !== undefined ? !!device.status.is_mic_enabled : true;
+    const resolvedInitMode = device.status?.stream_mode || (!wantCam ? 'MIC_ONLY' : (!wantMic ? 'CAMERA_ONLY' : 'CAMERA_MIC'));
+    updateStreamModeUI(resolvedInitMode);
+    lastSyncedBridgeMode = resolvedInitMode;
+
     if (streamViewer) {
-        if (streamViewer.connectedDevice?.ip !== device.ip || streamViewer.mode === 'idle') {
-            streamViewer.start(device);
+        if (wantCam) {
+            if (streamViewer.connectedDevice?.ip !== device.ip || streamViewer.mode === 'idle' || streamViewer.mode === 'mic_only') {
+                streamViewer.start(device);
+            }
+        } else {
+            streamViewer.showMicOnlyPlaceholder();
         }
-    } else {
+    } else if (wantCam) {
         const videoImg = document.getElementById('videoFeedImg');
         if (videoImg) {
             videoImg.src = `${device.streamUrl}?_t=${Date.now()}`;
@@ -806,13 +847,19 @@ function connectToDevice(device, options = {}) {
 
     if (!options.skipBridgeRestart) {
         const addr = `${device.ip}:${device.port}`;
-        if (!isAudioRelayRunning) {
+        if (wantMic && !isAudioRelayRunning) {
             window.dasmoAPI?.startAudioBridge(addr);
             updateAudioRelayUI(true);
+        } else if (!wantMic && isAudioRelayRunning) {
+            window.dasmoAPI?.stopAudioBridge();
+            updateAudioRelayUI(false);
         }
-        if (!isDriverRunning && window.dasmoAPI) {
+        if (wantCam && !isDriverRunning && window.dasmoAPI) {
             window.dasmoAPI.startVirtualCamera(addr);
             updateVirtualCamUI(true);
+        } else if (!wantCam && isDriverRunning && window.dasmoAPI) {
+            window.dasmoAPI.stopVirtualCamera();
+            updateVirtualCamUI(false);
         }
     }
 
@@ -891,6 +938,19 @@ function initHardwareControls() {
     domCache.btnAutoAudio?.addEventListener('click', () => sendControl('routing', 'AUTO'));
     domCache.btnLoudspeaker?.addEventListener('click', () => sendControl('routing', 'SPEAKERPHONE'));
     domCache.btnEarpiece?.addEventListener('click', () => sendControl('routing', 'EARPIECE'));
+
+    domCache.btnModeCamMic?.addEventListener('click', () => {
+        updateStreamModeUI('CAMERA_MIC');
+        sendControl('mode', 'CAMERA_MIC');
+    });
+    domCache.btnModeCamOnly?.addEventListener('click', () => {
+        updateStreamModeUI('CAMERA_ONLY');
+        sendControl('mode', 'CAMERA_ONLY');
+    });
+    domCache.btnModeMicOnly?.addEventListener('click', () => {
+        updateStreamModeUI('MIC_ONLY');
+        sendControl('mode', 'MIC_ONLY');
+    });
 
     domCache.btnStartAudioRelay?.addEventListener('click', () => {
         if (!activeDevice) {
@@ -1084,6 +1144,33 @@ function startStatusPolling() {
                     return;
                 }
 
+                const wantCam = data.is_camera_enabled !== undefined ? !!data.is_camera_enabled : true;
+                const wantMic = data.is_mic_enabled !== undefined ? !!data.is_mic_enabled : true;
+                const resolvedMode = data.stream_mode || (!wantCam ? 'MIC_ONLY' : (!wantMic ? 'CAMERA_ONLY' : 'CAMERA_MIC'));
+                const modeChanged = resolvedMode !== lastSyncedBridgeMode;
+                updateStreamModeUI(resolvedMode);
+
+                if (modeChanged || isReconnecting) {
+                    lastSyncedBridgeMode = resolvedMode;
+                    const addr = `${activeDevice.ip}:${activeDevice.port}`;
+                    if (wantCam) {
+                        window.dasmoAPI?.startVirtualCamera(addr);
+                        updateVirtualCamUI(true);
+                    } else {
+                        window.dasmoAPI?.stopVirtualCamera();
+                        updateVirtualCamUI(false);
+                        streamViewer?.showMicOnlyPlaceholder();
+                    }
+
+                    if (wantMic) {
+                        window.dasmoAPI?.startAudioBridge(addr);
+                        updateAudioRelayUI(true);
+                    } else {
+                        window.dasmoAPI?.stopAudioBridge();
+                        updateAudioRelayUI(false);
+                    }
+                }
+
                 if (isReconnecting) {
                     isReconnecting = false;
                     if (domCache.livePill) domCache.livePill.className = 'live-indicator live-on';
@@ -1092,19 +1179,16 @@ function startStatusPolling() {
                     document.getElementById('reconnectOverlay')?.remove();
                     renderDiscoveredDevices();
 
-                    streamViewer?.start(activeDevice);
-
-                    // Also ensure bridges resume cleanly after phone reconnect
-                    if (data.is_streaming) {
-                        const addr = `${activeDevice.ip}:${activeDevice.port}`;
-                        window.dasmoAPI?.startVirtualCamera(addr);
-                        window.dasmoAPI?.startAudioBridge(addr);
+                    if (wantCam) {
+                        streamViewer?.start(activeDevice);
                     }
-                } else if (data.is_streaming && streamViewer && !document.hidden) {
+                } else if (data.is_streaming && wantCam && streamViewer && !document.hidden) {
                     const noFramesYet = (Date.now() - (streamViewer.lastFrameAt || 0)) > 4000;
-                    if (streamViewer.mode === 'idle' || (streamViewer.mode === 'img' && noFramesYet)) {
+                    if (streamViewer.mode === 'idle' || streamViewer.mode === 'mic_only' || (streamViewer.mode === 'img' && noFramesYet)) {
                         streamViewer.start(activeDevice);
                     }
+                } else if (!wantCam && streamViewer && streamViewer.mode !== 'mic_only') {
+                    streamViewer.showMicOnlyPlaceholder();
                 }
 
                 setTextIfChanged(domCache.telLatency, `${rtt}ms`);
@@ -1365,7 +1449,7 @@ async function checkDesktopUpdates(isManual = false) {
 
     try {
         const updateInfo = await window.dasmoAPI.checkForUpdates();
-        const currentVer = (updateInfo && updateInfo.currentVersion) || (await window.dasmoAPI.getAppVersion?.()) || '1.7.6';
+        const currentVer = (updateInfo && updateInfo.currentVersion) || (await window.dasmoAPI.getAppVersion?.()) || '1.7.7';
         const modalCur = document.getElementById('modalCurrentVer');
         if (modalCur) setTextIfChanged(modalCur, `Current: v${currentVer}`);
 
@@ -1614,16 +1698,6 @@ class UltraLowLatencyStreamViewer {
                         this.canvas.height = bitmap.height;
                     }
 
-                    if (!this.latestRawCanvas) {
-                        this.latestRawCanvas = document.createElement('canvas');
-                    }
-                    if (this.latestRawCanvas.width !== bitmap.width || this.latestRawCanvas.height !== bitmap.height) {
-                        this.latestRawCanvas.width = bitmap.width;
-                        this.latestRawCanvas.height = bitmap.height;
-                    }
-                    const rawCtx = this.latestRawCanvas.getContext('2d');
-                    rawCtx.drawImage(bitmap, 0, 0);
-
                     this.ctx.drawImage(bitmap, 0, 0);
                     if (this.renderCount === 0) {
                         this._showCanvas();
@@ -1659,6 +1733,14 @@ class UltraLowLatencyStreamViewer {
     _showImg() {
         if (this.canvas) this.canvas.style.display = 'none';
         if (this.img) this.img.style.display = 'block';
+    }
+
+    showMicOnlyPlaceholder() {
+        this.stop();
+        this.mode = 'mic_only';
+        if (this.img) {
+            this.img.src = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='640' height='360' viewBox='0 0 640 360'><rect width='640' height='360' fill='%230b0b0f'/><circle cx='320' cy='140' r='36' fill='%2306c167' fill-opacity='0.16' stroke='%2306c167' stroke-width='2'/><text x='50%25' y='56%25' font-family='sans-serif' font-weight='700' font-size='17' fill='%2306c167' text-anchor='middle' dominant-baseline='middle'>Mic-Only AirLink Active</text><text x='50%25' y='65%25' font-family='sans-serif' font-size='12' fill='%23a6a6b8' text-anchor='middle' dominant-baseline='middle'>48kHz Low-Latency Voice Streaming · Camera Standby</text></svg>";
+        }
     }
 
     stop() {

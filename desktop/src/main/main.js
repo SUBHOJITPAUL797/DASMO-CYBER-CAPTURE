@@ -439,12 +439,17 @@ function sendPhoneControl(action, value = '') {
  * Connects and launches Virtual Camera + Audio Bridge directly from the Node main process.
  * Ensures camera & microphone input work seamlessly even when Desktop UI is completely hidden in tray!
  */
-async function connectAndStartBridgesInMain(phoneIp, port = 8080, phoneName = 'DASMO Phone', forceWake = false) {
+async function connectAndStartBridgesInMain(phoneIp, port = 8080, phoneName = 'DASMO Phone', forceWake = false, wakeMeta = {}) {
     if (!phoneIp || phoneIp === '127.0.0.1' || phoneIp === '0.0.0.0') return null;
 
     let probed = await discoveryEngine?.probeIp(phoneIp, port);
     if (!probed && forceWake) {
-        probed = discoveryEngine?.probeAndRegisterDevice(phoneIp, port, phoneName, { is_streaming: true });
+        probed = discoveryEngine?.probeAndRegisterDevice(phoneIp, port, phoneName, {
+            is_streaming: true,
+            stream_mode: wakeMeta.streamMode || 'CAMERA_MIC',
+            is_camera_enabled: wakeMeta.isCameraEnabled !== undefined ? wakeMeta.isCameraEnabled : true,
+            is_mic_enabled: wakeMeta.isMicEnabled !== undefined ? wakeMeta.isMicEnabled : true
+        });
     }
     if (!probed) return null;
 
@@ -453,6 +458,13 @@ async function connectAndStartBridgesInMain(phoneIp, port = 8080, phoneName = 'D
         return probed;
     }
 
+    const wantCamera = probed.status?.is_camera_enabled !== undefined
+        ? !!probed.status.is_camera_enabled
+        : (wakeMeta.isCameraEnabled !== undefined ? !!wakeMeta.isCameraEnabled : true);
+    const wantMic = probed.status?.is_mic_enabled !== undefined
+        ? !!probed.status.is_mic_enabled
+        : (wakeMeta.isMicEnabled !== undefined ? !!wakeMeta.isMicEnabled : true);
+
     const deviceAddr = `${probed.ip}:${probed.port || 8080}`;
     const alreadyConnectedSameIp = activeConnectedDevice && activeConnectedDevice.ip === probed.ip;
 
@@ -460,9 +472,18 @@ async function connectAndStartBridgesInMain(phoneIp, port = 8080, phoneName = 'D
     discoveryEngine?.setIsConnected(true);
     discoveryEngine?.saveLastKnownPhone(probed.ip, probed.port || 8080, probed.name);
 
-    // Start native Python Virtual Camera ("DASMO CAMERA") & Audio ("DASMO Virtual Microphone") in background
-    driverBridge?.startVirtualCamera(deviceAddr);
-    driverBridge?.startAudioBridge(deviceAddr);
+    // Sync Virtual Camera & Audio Bridge strictly to requested solo/dual stream mode
+    if (wantCamera) {
+        driverBridge?.startVirtualCamera(deviceAddr);
+    } else {
+        driverBridge?.stopVirtualCamera();
+    }
+
+    if (wantMic) {
+        driverBridge?.startAudioBridge(deviceAddr);
+    } else {
+        driverBridge?.stopAudioBridge();
+    }
 
     updateTrayMenu();
 
@@ -470,7 +491,10 @@ async function connectAndStartBridgesInMain(phoneIp, port = 8080, phoneName = 'D
         phoneIp: probed.ip,
         port: probed.port || 8080,
         phoneName: probed.name,
-        forceConnect: true
+        forceConnect: true,
+        streamMode: probed.status?.stream_mode || wakeMeta.streamMode || 'CAMERA_MIC',
+        isCameraEnabled: wantCamera,
+        isMicEnabled: wantMic
     });
     if (!alreadyConnectedSameIp) {
         sendToRenderer('connection:changed', probed);
@@ -569,10 +593,10 @@ function startMainLifecycle() {
 
         // Auto-Wake Server: Listens on UDP 8089 and HTTP 8089 for phone Start Stream pulses & local /show
         wakeServer = new WakeServer();
-        wakeServer.on('wake', ({ phoneIp, port, phoneName, protocol }) => {
-            console.log(`[Main] Silent background auto-connect triggered by ${phoneName} (${phoneIp}) via ${protocol}`);
+        wakeServer.on('wake', ({ phoneIp, port, phoneName, protocol, streamMode, isCameraEnabled, isMicEnabled }) => {
+            console.log(`[Main] Silent background auto-connect triggered by ${phoneName} (${phoneIp}) via ${protocol} [${streamMode}]`);
             if (phoneIp) {
-                connectAndStartBridgesInMain(phoneIp, port || 8080, phoneName, true);
+                connectAndStartBridgesInMain(phoneIp, port || 8080, phoneName, true, { streamMode, isCameraEnabled, isMicEnabled });
             }
         });
         wakeServer.on('show', () => {
@@ -600,9 +624,14 @@ function startMainLifecycle() {
         discoveryEngine.on('device_discovered', (device) => {
             sendToRenderer('discovery:device_found', device);
 
-            // Auto-connect in background when phone is actively streaming (even before wake or after reconnect)
+            // Auto-connect & sync active bridges strictly matching phone's stream mode (Cam+Mic, Cam-Only, or Mic-Only)
             if (device?.status?.is_streaming === true) {
-                if (!activeConnectedDevice || (activeConnectedDevice.ip === device.ip && !driverBridge.getStatus().isActive)) {
+                const st = driverBridge.getStatus();
+                const wantCam = device.status?.is_camera_enabled !== undefined ? !!device.status.is_camera_enabled : true;
+                const wantMic = device.status?.is_mic_enabled !== undefined ? !!device.status.is_mic_enabled : true;
+                const needsSync = !activeConnectedDevice ||
+                    (activeConnectedDevice.ip === device.ip && ((wantCam !== st.isActive) || (wantMic !== st.isAudioActive)));
+                if (needsSync) {
                     connectAndStartBridgesInMain(device.ip, device.port || 8080, device.name, false);
                 }
             }

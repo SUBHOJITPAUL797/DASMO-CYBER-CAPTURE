@@ -13,21 +13,20 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.Process
 import android.util.Log
 import com.example.model.AudioRouting
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import java.io.OutputStream
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 class CyberAudioEngine(private val context: Context) {
 
@@ -41,9 +40,10 @@ class CyberAudioEngine(private val context: Context) {
     private var noiseSuppressor: NoiseSuppressor? = null
     private var echoCanceler: AcousticEchoCanceler? = null
 
-    private var recordJob: Job? = null
-    private var broadcastJob: Job? = null
-    private val audioBroadcastChannel = Channel<ByteArray>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    @Volatile private var isMicCaptureRunning = false
+    private var recordThread: Thread? = null
+    private var broadcastThread: Thread? = null
+    private val audioBroadcastQueue = LinkedBlockingQueue<ByteArray>(24)
     private val audioStreams = CopyOnWriteArrayList<OutputStream>()
 
     private val _micDbLevel = MutableStateFlow(-60f)
@@ -82,8 +82,10 @@ class CyberAudioEngine(private val context: Context) {
 
     // Adaptive buffering state
     @Volatile private var isBuffering = true
-    private val prebufferChunks = 3   // 3 chunks @ 20ms = 60ms initial cushion for silky smooth jitter resilience
-    private val maxLagChunks = 12     // 12 chunks @ 20ms = 240ms max drift ceiling before smooth trim
+    private val prebufferChunks = 2   // 2 chunks (~20ms @ 10ms framing) for ultra-low latency & smooth recovery
+    private val maxLagChunks = 6      // 6 chunks (~60ms) ceiling before gentle excess drain
+
+    fun isMicCapturing(): Boolean = isMicCaptureRunning && recordThread?.isAlive == true
 
     private val audioDeviceCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
         object : AudioDeviceCallback() {
@@ -163,7 +165,7 @@ class CyberAudioEngine(private val context: Context) {
                 applyAudioRouting(AudioRouting.AUTO)
             }
 
-            if (recordJob?.isActive == true && preferredInputId != prevInputId) {
+            if (isMicCapturing() && preferredInputId != prevInputId) {
                 if (wasBtMic != isUsingBtMic) {
                     val scope = activeScope
                     if (scope != null) {
@@ -300,7 +302,7 @@ class CyberAudioEngine(private val context: Context) {
         enableEchoCancellation: Boolean = false,
         onPcmChunk: ((ByteArray, Int) -> Unit)? = null
     ) {
-        if (recordJob?.isActive == true) return
+        if (isMicCapturing()) return
         activeScope = scope
         activeUseNoiseSuppression = enableNoiseSuppression
         activeUseEchoCancel = enableEchoCancellation
@@ -315,7 +317,7 @@ class CyberAudioEngine(private val context: Context) {
         }
 
         val minBufSize = AudioRecord.getMinBufferSize(sampleRate, channelConfigIn, audioFormat)
-        val bufferSize = (minBufSize * 2).coerceAtLeast(4096)
+        val bufferSize = (minBufSize * 2).coerceAtLeast(3840)
 
         try {
             var record: AudioRecord? = null
@@ -337,13 +339,27 @@ class CyberAudioEngine(private val context: Context) {
             }
             for (src in sources) {
                 try {
-                    val candidate = AudioRecord(
-                        src,
-                        sampleRate,
-                        channelConfigIn,
-                        audioFormat,
-                        bufferSize
-                    )
+                    val candidate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        AudioRecord.Builder()
+                            .setAudioSource(src)
+                            .setAudioFormat(
+                                AudioFormat.Builder()
+                                    .setEncoding(audioFormat)
+                                    .setSampleRate(sampleRate)
+                                    .setChannelMask(channelConfigIn)
+                                    .build()
+                            )
+                            .setBufferSizeInBytes(bufferSize)
+                            .build()
+                    } else {
+                        AudioRecord(
+                            src,
+                            sampleRate,
+                            channelConfigIn,
+                            audioFormat,
+                            bufferSize
+                        )
+                    }
                     if (candidate.state == AudioRecord.STATE_INITIALIZED) {
                         preferredInputDevice?.let { dev ->
                             try { candidate.setPreferredDevice(dev) } catch (_: Exception) {}
@@ -389,12 +405,20 @@ class CyberAudioEngine(private val context: Context) {
                 }
             }
 
+            audioBroadcastQueue.clear()
+            isMicCaptureRunning = true
             audioRecord?.startRecording()
 
-            // Asynchronous decoupled network broadcast worker (prevents network jitter from blocking AudioRecord loop)
-            broadcastJob = scope.launch(Dispatchers.IO) {
-                for (chunk in audioBroadcastChannel) {
-                    if (!isActive) break
+            // Dedicated real-time URGENT_AUDIO network broadcast worker (isolated from camera GC & coroutine pools)
+            broadcastThread = Thread({
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                while (isMicCaptureRunning) {
+                    val chunk = try {
+                        audioBroadcastQueue.poll(100, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        break
+                    } ?: continue
+
                     val iterator = audioStreams.iterator()
                     while (iterator.hasNext()) {
                         val stream = iterator.next()
@@ -406,22 +430,42 @@ class CyberAudioEngine(private val context: Context) {
                         }
                     }
                 }
+            }, "CyberAudioBroadcastThread").apply {
+                isDaemon = true
+                start()
             }
 
-            recordJob = scope.launch(Dispatchers.IO) {
-                // 20ms chunk size (960 samples at 48kHz) for ultra-low latency speech delivery
-                val chunkSamples = 960
+            // Dedicated real-time URGENT_AUDIO capture thread with 10ms framing, click-free mute slew, DC blocker & soft limiter
+            recordThread = Thread({
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                val chunkSamples = 480 // 10.0ms quantum @ 48kHz — halves latency and aligns with Windows WASAPI 10ms period
                 val pcmBuffer = ShortArray(chunkSamples)
                 val byteBuffer = ByteArray(chunkSamples * 2)
+                var smoothedGain = if (isMuted) 0f else micGain
+                var dcPrevX = 0f
+                var dcPrevY = 0f
 
-                while (isActive && audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                while (isMicCaptureRunning && audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                     val readShorts = audioRecord?.read(pcmBuffer, 0, pcmBuffer.size) ?: 0
                     if (readShorts > 0) {
                         var sumSquares = 0.0
+                        val targetGain = if (isMuted) 0f else micGain
                         for (i in 0 until readShorts) {
-                            var sample = (pcmBuffer[i] * (if (isMuted) 0f else micGain)).toInt()
-                            sample = sample.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                            val sampleShort = sample.toShort()
+                            val raw = pcmBuffer[i].toFloat()
+                            val hp = raw - dcPrevX + 0.995f * dcPrevY
+                            dcPrevX = raw
+                            dcPrevY = hp
+
+                            smoothedGain += (targetGain - smoothedGain) * 0.015f
+                            var boosted = hp * smoothedGain
+                            val absVal = abs(boosted)
+                            if (absVal > 26000f) {
+                                val sign = if (boosted >= 0f) 1f else -1f
+                                val excess = (absVal - 26000f) / 6500f
+                                boosted = sign * (26000f + 6500f * tanh(excess.toDouble()).toFloat())
+                            }
+                            val sampleInt = boosted.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                            val sampleShort = sampleInt.toShort()
                             byteBuffer[i * 2] = (sampleShort.toInt() and 0xFF).toByte()
                             byteBuffer[i * 2 + 1] = ((sampleShort.toInt() shr 8) and 0xFF).toByte()
 
@@ -433,31 +477,34 @@ class CyberAudioEngine(private val context: Context) {
                         _micDbLevel.value = db
 
                         val bytesToWrite = readShorts * 2
-
-                        // Subtle digital floor squelch:
-                        // Only zero out true absolute digital silence (RMS < 8.0 ~= -72dBFS)
-                        // All whispers, spoken words, and speech recognition inputs pass through untouched!
-                        if (!isMuted && rms < 8.0) {
-                            byteBuffer.fill(0, 0, bytesToWrite)
-                        }
-
                         onPcmChunk?.invoke(byteBuffer, bytesToWrite)
 
-                        // Forward to decoupled broadcast channel
-                        audioBroadcastChannel.trySend(byteBuffer.copyOf(bytesToWrite))
+                        val packet = byteBuffer.copyOf(bytesToWrite)
+                        while (audioBroadcastQueue.remainingCapacity() == 0) {
+                            audioBroadcastQueue.poll()
+                        }
+                        audioBroadcastQueue.offer(packet)
+                    } else if (readShorts < 0) {
+                        try { Thread.sleep(4) } catch (_: InterruptedException) { break }
                     }
                 }
+            }, "CyberAudioRecordThread").apply {
+                isDaemon = true
+                start()
             }
         } catch (e: Exception) {
             Log.e("CyberAudioEngine", "Failed to start AudioRecord", e)
+            stopMicCapture()
         }
     }
 
     fun stopMicCapture() {
-        recordJob?.cancel()
-        recordJob = null
-        broadcastJob?.cancel()
-        broadcastJob = null
+        isMicCaptureRunning = false
+        recordThread?.interrupt()
+        recordThread = null
+        broadcastThread?.interrupt()
+        broadcastThread = null
+        audioBroadcastQueue.clear()
         try {
             audioRecord?.stop()
             audioRecord?.release()
@@ -508,9 +555,9 @@ class CyberAudioEngine(private val context: Context) {
             audioTrack?.release()
             audioTrack = null
 
-            // High-resolution low-latency stereo hardware buffer size (~40-60ms headroom)
+            // High-resolution low-latency stereo hardware buffer size (~20-40ms headroom)
             val minBufSize = AudioTrack.getMinBufferSize(sampleRate, channelConfigOut, audioFormat)
-            val bufferSize = (minBufSize * 3).coerceAtLeast(8192)
+            val bufferSize = (minBufSize * 2).coerceAtLeast(3840)
 
             applyAudioRouting(routing)
 
@@ -610,7 +657,7 @@ class CyberAudioEngine(private val context: Context) {
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             when (routing) {
                 AudioRouting.AUTO -> {
-                    if (isUsingBtMic && recordJob?.isActive == true) {
+                    if (isUsingBtMic && isMicCapturing()) {
                         activateBluetoothMicIfNeeded(audioManager)
                         Log.i("CyberAudioEngine", "[AUTO] Keeping Bluetooth headset mic active")
                     } else {
@@ -747,11 +794,10 @@ class CyberAudioEngine(private val context: Context) {
                         } catch (_: Exception) {}
                     }
 
-                    // Blocking poll for next PCM chunk from network (poll up to 35ms)
-                    val chunk = speakerQueue.poll(35, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    // Blocking poll for next PCM chunk from network (poll up to 45ms)
+                    val chunk = speakerQueue.poll(45, TimeUnit.MILLISECONDS)
                     if (chunk == null) {
-                        // Network starved / packet gap detected: re-enter buffering state to avoid rapid pop/click
-                        isBuffering = true
+                        // Network starved / packet gap detected: soft fade-in on resume without stalling for multi-chunk prebuffer
                         needsFadeIn = true
                         continue
                     }

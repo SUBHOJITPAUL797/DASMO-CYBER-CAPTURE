@@ -172,7 +172,7 @@ fun CyberTelemetryBar(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                         ) {
                             Text(
-                                text = "${stats.fps.toInt()} FPS",
+                                text = if (!config.streamMode.cameraEnabled) "MIC ONLY" else "${stats.fps.toInt()} FPS",
                                 color = if (isLive) UberEmerald else SuperTextPrimary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,

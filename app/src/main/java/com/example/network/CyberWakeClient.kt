@@ -35,6 +35,7 @@ class CyberWakeClient(private val context: Context) {
         knownPcIps: List<String> = emptyList(),
         serverPort: Int = 8080,
         scope: CoroutineScope = CoroutineScope(Dispatchers.IO),
+        streamMode: com.example.model.StreamMode = com.example.model.StreamMode.CAMERA_MIC,
         onSuccess: (() -> Unit)? = null
     ) {
         scope.launch(Dispatchers.IO) {
@@ -47,11 +48,14 @@ class CyberWakeClient(private val context: Context) {
                     put("cmd", "WAKE_DESKTOP")
                     put("action", "silent_background")
                     put("app", "DASMO CYBER CAPTURE")
-                    put("version", "1.7.6")
+                    put("version", "1.7.7")
                     put("phone_ip", phoneIp)
                     put("phone_name", phoneName)
                     put("device_name", phoneName)
                     put("port", serverPort)
+                    put("stream_mode", streamMode.name)
+                    put("is_camera_enabled", streamMode.cameraEnabled)
+                    put("is_mic_enabled", streamMode.micEnabled)
                     put("timestamp", System.currentTimeMillis())
                 }.toString().toByteArray(Charsets.UTF_8)
 
@@ -96,7 +100,7 @@ class CyberWakeClient(private val context: Context) {
                         launch(Dispatchers.IO) {
                             try {
                                 val encodedName = URLEncoder.encode(phoneName, "UTF-8")
-                                val urlStr = "http://${ip.trim()}:$DESKTOP_WAKE_PORT/wake?phone_ip=$phoneIp&phone_name=$encodedName&port=$serverPort"
+                                val urlStr = "http://${ip.trim()}:$DESKTOP_WAKE_PORT/wake?phone_ip=$phoneIp&phone_name=$encodedName&port=$serverPort&stream_mode=${streamMode.name}"
                                 val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                                     requestMethod = "GET"
                                     connectTimeout = 1200
@@ -123,6 +127,7 @@ class CyberWakeClient(private val context: Context) {
         scope: CoroutineScope,
         serverPort: Int = 8080,
         knownPcIps: List<String> = emptyList(),
+        streamMode: com.example.model.StreamMode = com.example.model.StreamMode.CAMERA_MIC,
         onSuccess: (() -> Unit)? = null
-    ) = sendWakeSignal(knownPcIps, serverPort, scope, onSuccess)
+    ) = sendWakeSignal(knownPcIps, serverPort, scope, streamMode, onSuccess)
 }

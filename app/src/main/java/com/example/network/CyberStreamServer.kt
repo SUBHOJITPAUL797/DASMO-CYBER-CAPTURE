@@ -23,6 +23,8 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -131,9 +133,11 @@ class CyberStreamServer(
             activeClientSockets.add(socket)
             try {
                 socket.tcpNoDelay = true
-                socket.sendBufferSize = 262144   // 256KB — HD JPEG frames are 40-80KB; 64KB caused backpressure
-                socket.receiveBufferSize = 16384
+                socket.sendBufferSize = 131072   // 128KB — prevents multi-frame kernel TCP bloat while sustaining 60fps
+                socket.receiveBufferSize = 32768
                 socket.soTimeout = 15000
+                socket.setPerformancePreferences(0, 2, 1)
+                try { socket.trafficClass = 0x10 } catch (_: Exception) {}
                 socket.setSoLinger(false, 0)     // Instant socket close — avoids TIME_WAIT latency on disconnect
                 val inputStream = socket.getInputStream()
                 val outputStream = socket.getOutputStream()
@@ -212,6 +216,7 @@ class CyberStreamServer(
                     when {
                         // Channel A: Video WebSocket (60 FPS Binary JPEG frames)
                         uri.startsWith("/ws/video") || uri.startsWith("/ws/stream") -> {
+                            try { socket.trafficClass = 0x80 } catch (_: Exception) {} // Wi-Fi WMM AC_VI Video priority
                             val wsChannel = Channel<ByteArray>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
                             activeWsChannels[outputStream] = wsChannel
                             if (normalizedIp != null) activeWsClientIps[outputStream] = normalizedIp
@@ -244,7 +249,9 @@ class CyberStreamServer(
 
                         // Channel B: Phone Mic WebSocket (Phone Mic -> PC Virtual Mic)
                         uri.startsWith("/ws/mic") || uri.startsWith("/ws/audio") -> {
-                            val wsOut = WebSocketBinaryOutputStream(outputStream)
+                            socket.sendBufferSize = 32768
+                            try { socket.trafficClass = 0xB8 } catch (_: Exception) {} // Wi-Fi WMM AC_VO Voice priority
+                            val wsOut = QueuedAudioOutputStream(WebSocketBinaryOutputStream(outputStream))
                             activeAudioStreams.add(wsOut)
                             if (normalizedIp != null) activeAudioClientIps[wsOut] = normalizedIp
                             updateClientCount()
@@ -260,6 +267,7 @@ class CyberStreamServer(
                             } finally {
                                 activeAudioStreams.remove(wsOut)
                                 activeAudioClientIps.remove(wsOut)
+                                wsOut.close()
                                 updateClientCount()
                                 onAudioFeedDisconnected?.invoke(wsOut)
                                 try { socket.close() } catch (_: Exception) {}
@@ -269,7 +277,8 @@ class CyberStreamServer(
                         // Channel C: Speaker WebSocket (PC Audio -> Phone Loudspeaker)
                         uri.startsWith("/ws/speaker") -> {
                             socket.tcpNoDelay = true
-                            socket.receiveBufferSize = 65536
+                            socket.receiveBufferSize = 32768
+                            try { socket.trafficClass = 0xB8 } catch (_: Exception) {}
                             if (normalizedIp != null) activeSpeakerClientIps[outputStream] = normalizedIp
                             isSpeakerFeedActive.set(activeSpeakerClientIps.isNotEmpty())
                             updateClientCount()
@@ -437,7 +446,7 @@ class CyberStreamServer(
                         val activeChannelsTotal = activeMjpegChannels.size + activeWsChannels.size + activeAudioStreams.size + activeSpeakerClientIps.size
                         val json = (telemetryProvider?.invoke() ?: JSONObject()).apply {
                             put("app", "DASMO CYBER CAPTURE")
-                            put("version", "1.7.6")
+                            put("version", "1.7.7")
                             put("clients", connectedClientsCount.get())
                             put("active_channels", activeChannelsTotal)
                             put("bitrate_kbps", _bitrateKbpsFlow.value)
@@ -469,6 +478,8 @@ class CyberStreamServer(
                     // Phone Microphone Audio Stream (Phone to PC)
                     uri.startsWith("/audio_feed") || uri.startsWith("/mic_feed.wav") || uri.startsWith("/mic.pcm") || uri.startsWith("/audio_stream") -> {
                         socket.soTimeout = 0
+                        socket.sendBufferSize = 32768
+                        try { socket.trafficClass = 0xB8 } catch (_: Exception) {}
                         val responseHeader = (
                             "HTTP/1.1 200 OK\r\n" +
                             "Connection: close\r\n" +
@@ -482,10 +493,11 @@ class CyberStreamServer(
                         outputStream.write(responseHeader)
                         outputStream.flush()
 
-                        activeAudioStreams.add(outputStream)
-                        if (normalizedIp != null) activeAudioClientIps[outputStream] = normalizedIp
+                        val queuedAudioOut = QueuedAudioOutputStream(outputStream)
+                        activeAudioStreams.add(queuedAudioOut)
+                        if (normalizedIp != null) activeAudioClientIps[queuedAudioOut] = normalizedIp
                         updateClientCount()
-                        onAudioFeedConnected?.invoke(outputStream)
+                        onAudioFeedConnected?.invoke(queuedAudioOut)
 
                         try {
                             val dummy = ByteArray(256)
@@ -495,12 +507,14 @@ class CyberStreamServer(
                             }
                         } catch (_: Exception) {
                         } finally {
-                            try { socket.close() } catch (_: Exception) {}
-                            activeAudioStreams.remove(outputStream)
-                            activeAudioClientIps.remove(outputStream)
+                            activeAudioStreams.remove(queuedAudioOut)
+                            activeAudioClientIps.remove(queuedAudioOut)
+                            queuedAudioOut.close()
                             updateClientCount()
-                            onAudioFeedDisconnected?.invoke(outputStream)
+                            onAudioFeedDisconnected?.invoke(queuedAudioOut)
+                            try { socket.close() } catch (_: Exception) {}
                         }
+                        return@withContext
                     }
 
                     // Speaker audio stream receiver (PC plays audio to phone speaker)
@@ -738,6 +752,62 @@ class CyberStreamServer(
         override fun close() {
             synchronized(writeLock) {
                 try { rawOut.close() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    /** Per-client non-blocking audio writer so one slow TCP socket never stalls mic broadcast or drops packets for other clients. */
+    private inner class QueuedAudioOutputStream(
+        private val delegate: OutputStream,
+        capacity: Int = 24
+    ) : OutputStream() {
+        private val queue = LinkedBlockingQueue<ByteArray>(capacity)
+        private val open = AtomicBoolean(true)
+        private val writerThread = Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+            try {
+                while (open.get() && isRunning.get()) {
+                    val chunk = try {
+                        queue.poll(100, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        break
+                    } ?: continue
+                    delegate.write(chunk)
+                    delegate.flush()
+                }
+            } catch (_: Exception) {
+            } finally {
+                open.set(false)
+                queue.clear()
+                try { delegate.close() } catch (_: Exception) {}
+            }
+        }, "CyberAudioClientTx").apply {
+            isDaemon = true
+            start()
+        }
+
+        override fun write(b: Int) {
+            write(byteArrayOf(b.toByte()), 0, 1)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (!open.get()) throw java.io.IOException("Audio stream closed")
+            val copy = b.copyOfRange(off, off + len)
+            while (queue.remainingCapacity() == 0) {
+                queue.poll()
+            }
+            queue.offer(copy)
+        }
+
+        override fun flush() {
+            if (!open.get()) throw java.io.IOException("Audio stream closed")
+        }
+
+        override fun close() {
+            if (open.compareAndSet(true, false)) {
+                queue.clear()
+                writerThread.interrupt()
+                try { delegate.close() } catch (_: Exception) {}
             }
         }
     }

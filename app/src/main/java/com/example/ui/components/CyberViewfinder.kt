@@ -8,12 +8,20 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -90,17 +98,63 @@ fun CyberViewfinder(
                 }
             }
     ) {
-        // Real Hardware CameraX Feed
-        AndroidView(
-            factory = {
-                viewModel.initCameraManager(lifecycleOwner, previewView)
-                previewView
-            },
-            update = { view ->
-                view.visibility = if (config.isVideoPaused) android.view.View.INVISIBLE else android.view.View.VISIBLE
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        // Real Hardware CameraX Feed (only rendered when Camera is enabled; unbounds cleanly in Mic-Only mode)
+        if (config.streamMode.cameraEnabled) {
+            AndroidView(
+                factory = {
+                    viewModel.initCameraManager(lifecycleOwner, previewView)
+                    previewView
+                },
+                update = { view ->
+                    view.visibility = if (config.isVideoPaused) android.view.View.INVISIBLE else android.view.View.VISIBLE
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(SuperCanvas)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(if (stats.isStreaming) UberEmerald.copy(alpha = 0.16f) else UberBlue.copy(alpha = 0.14f))
+                            .border(
+                                1.dp,
+                                if (stats.isStreaming) UberEmerald.copy(alpha = 0.45f) else UberBlue.copy(alpha = 0.4f),
+                                CircleShape
+                            )
+                    ) {
+                        Icon(
+                            imageVector = if (config.isMicMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                            contentDescription = "Microphone Mode",
+                            tint = if (config.isMicMuted) SwiggyOrange else if (stats.isStreaming) UberEmerald else UberBlue,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+                    Text(
+                        text = if (stats.isStreaming) "Mic-Only AirLink Active" else "Mic-Only Mode Ready",
+                        color = SuperTextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${stats.micDevice} · 48kHz Low-Latency (Camera Off)",
+                        color = SuperTextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
 
         // Real Camera Frame Freeze (True Video Pause)
         if (config.isVideoPaused) {
@@ -182,13 +236,13 @@ fun CyberViewfinder(
                         .background(if (stats.isStreaming) UberEmerald else UberBlue)
                 )
                 Text(
-                    text = config.resolution.label,
+                    text = if (config.streamMode.cameraEnabled) config.resolution.label else "48kHz Audio",
                     color = SuperTextPrimary,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Default,
                     fontWeight = FontWeight.Bold
                 )
-                if (config.activeFilter != CyberFilter.NONE) {
+                if (config.streamMode.cameraEnabled && config.activeFilter != CyberFilter.NONE) {
                     Text(
                         text = "· ${config.activeFilter.displayName}",
                         color = SwiggyOrange,
@@ -238,6 +292,9 @@ fun CyberViewfinder(
                 else -> SuperTextSecondary
             }
             val statusLabel = when {
+                !config.streamMode.cameraEnabled && stats.isStreaming && stats.connectedClients > 0 -> "Live · Mic Streaming to PC"
+                !config.streamMode.cameraEnabled && stats.isStreaming -> "Live · Searching PC (Mic)..."
+                !config.streamMode.cameraEnabled -> "Mic Only · Tap Start Stream"
                 config.isVideoPaused -> "Video Paused · Frozen"
                 stats.isStreaming && stats.connectedClients > 0 -> "Live · Streaming to PC"
                 stats.isStreaming -> "Live · Searching PC..."
