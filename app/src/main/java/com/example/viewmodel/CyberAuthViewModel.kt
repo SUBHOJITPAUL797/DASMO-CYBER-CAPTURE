@@ -3,6 +3,7 @@ package com.example.viewmodel
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import android.media.MediaDrm
 import android.os.Build
 import android.provider.Settings
 import androidx.lifecycle.ViewModel
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 import java.util.UUID
 
 class CyberAuthViewModel : ViewModel() {
@@ -28,6 +30,8 @@ class CyberAuthViewModel : ViewModel() {
         private const val PREFS_NAME = "dasmo_cyber_capture_auth"
         private const val KEY_EMAIL = "saved_auth_email"
         private const val KEY_SESSION = "saved_session_token"
+        private val WIDEVINE_UUID = UUID(-0x121074568629b532L, -0x5c37d8232ae2de13L)
+        private const val WIDEVINE_PREFIX = "wv_"
     }
 
     private val db = FirebaseFirestore.getInstance()
@@ -47,10 +51,50 @@ class CyberAuthViewModel : ViewModel() {
     private var userDocListener: ListenerRegistration? = null
     private var allUsersListener: ListenerRegistration? = null
 
+    /**
+     * Returns a persistent hardware-backed device ID that survives app uninstall & reinstall.
+     * Uses Widevine DRM PROPERTY_DEVICE_UNIQUE_ID (hashed with SHA-256) as the primary
+     * identifier, falling back to ANDROID_ID only on devices without Widevine support.
+     */
     @SuppressLint("HardwareIds")
     fun getDeviceId(context: Context): String {
+        getWidevineHardwareId()?.let { return it }
         return Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+            ?.takeIf { it.isNotBlank() }
             ?: "unknown_android_device"
+    }
+
+    private fun getWidevineHardwareId(): String? {
+        var mediaDrm: MediaDrm? = null
+        return try {
+            if (!MediaDrm.isCryptoSchemeSupported(WIDEVINE_UUID)) {
+                return null
+            }
+            mediaDrm = MediaDrm(WIDEVINE_UUID)
+            val widevineBytes = mediaDrm.getPropertyByteArray(MediaDrm.PROPERTY_DEVICE_UNIQUE_ID)
+            if (widevineBytes.isNotEmpty()) {
+                val digest = MessageDigest.getInstance("SHA-256").digest(widevineBytes)
+                val hex = digest.joinToString("") { "%02x".format(it) }
+                "$WIDEVINE_PREFIX$hex"
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } finally {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    mediaDrm?.close()
+                } else {
+                    @Suppress("DEPRECATION")
+                    mediaDrm?.release()
+                }
+            } catch (_: Exception) {
+            } catch (_: UnsatisfiedLinkError) {
+            }
+        }
     }
 
     fun getDeviceModel(): String {
@@ -76,7 +120,8 @@ class CyberAuthViewModel : ViewModel() {
     fun loginWithEmail(
         context: Context,
         rawEmail: String,
-        existingSessionToken: String? = null
+        existingSessionToken: String? = null,
+        isVerifiedGoogleSignIn: Boolean = false
     ) {
         val email = rawEmail.trim().lowercase()
         if (email.isBlank() || !email.contains("@")) {
@@ -114,10 +159,24 @@ class CyberAuthViewModel : ViewModel() {
 
                     val isUserApproved = rawApproved || rawStatus == "approved" || rawAdmin
 
+                    // Upgrade accounts previously bound with ephemeral ANDROID_ID on the same device model
+                    // to the persistent Widevine hardware ID so uninstall/reinstall never triggers mismatch.
+                    val isLegacyIdUpgrade = rawDeviceId.isNotEmpty() &&
+                        !rawDeviceId.startsWith(WIDEVINE_PREFIX) &&
+                        deviceId.startsWith(WIDEVINE_PREFIX) &&
+                        (rawDeviceModel.isEmpty() || rawDeviceModel.equals(deviceModel, ignoreCase = true))
+
+                    val allowAdminVerifiedRebind = isSuperAdmin && isVerifiedGoogleSignIn
+                    val shouldBindOrUpgrade = rawDeviceId.isEmpty() || isLegacyIdUpgrade ||
+                        (rawDeviceId != deviceId && allowAdminVerifiedRebind)
+
+                    val effectiveDeviceId = if (shouldBindOrUpgrade) deviceId else rawDeviceId
+                    val effectiveDeviceModel = if (shouldBindOrUpgrade) deviceModel else rawDeviceModel
+
                     val account = UserAccount(
                         email = email,
-                        deviceId = rawDeviceId,
-                        deviceModel = rawDeviceModel,
+                        deviceId = effectiveDeviceId,
+                        deviceModel = effectiveDeviceModel,
                         isApproved = isUserApproved,
                         isAdmin = rawAdmin,
                         role = if (rawAdmin) "admin" else rawRole,
@@ -129,31 +188,34 @@ class CyberAuthViewModel : ViewModel() {
                         appSource = "DASMO CYBER CAPTURE"
                     )
 
-                    withContext(Dispatchers.Main) {
-                        _currentUser.value = account
-
-                        // 1. Strict Hardware Device Check
-                        if (rawDeviceId.isNotEmpty() && rawDeviceId != deviceId) {
+                    // 1. Strict Hardware Device Check
+                    if (!shouldBindOrUpgrade && rawDeviceId.isNotEmpty() && rawDeviceId != deviceId) {
+                        withContext(Dispatchers.Main) {
+                            _currentUser.value = account
                             _authState.value = CyberAuthState.DeviceMismatch(
                                 registeredDeviceModel = rawDeviceModel.ifEmpty { "Another Device" },
                                 user = account
                             )
                             startUserDocListener(email, deviceId)
-                            return@withContext
                         }
+                        return@launch
+                    }
 
-                        // 2. Bind hardware if empty
-                        if (rawDeviceId.isEmpty()) {
-                            docRef.update(
-                                mapOf(
-                                    "deviceId" to deviceId,
-                                    "deviceModel" to deviceModel,
-                                    "lastActiveTimestamp" to System.currentTimeMillis()
-                                )
+                    // 2. Bind hardware if empty / migrating from legacy ANDROID_ID / verified admin rebind
+                    if (shouldBindOrUpgrade) {
+                        docRef.update(
+                            mapOf(
+                                "deviceId" to deviceId,
+                                "deviceModel" to deviceModel,
+                                "lastActiveTimestamp" to System.currentTimeMillis()
                             )
-                        } else {
-                            docRef.update("lastActiveTimestamp", System.currentTimeMillis())
-                        }
+                        ).await()
+                    } else {
+                        docRef.update("lastActiveTimestamp", System.currentTimeMillis()).await()
+                    }
+
+                    withContext(Dispatchers.Main) {
+                        _currentUser.value = account
 
                         // 3. Admin or Approved
                         if (rawAdmin) {
@@ -249,10 +311,22 @@ class CyberAuthViewModel : ViewModel() {
                 val isApproved = rawApproved || rawStatus == "approved" || rawAdmin
                 val isExpired = rawExpiry > 0L && System.currentTimeMillis() > rawExpiry
 
+                val currentDeviceModel = getDeviceModel()
+                val shouldBindEmpty = rawDeviceId.isEmpty() && currentDeviceId.isNotEmpty()
+                if (shouldBindEmpty) {
+                    docRef.update(
+                        mapOf(
+                            "deviceId" to currentDeviceId,
+                            "deviceModel" to currentDeviceModel,
+                            "lastActiveTimestamp" to System.currentTimeMillis()
+                        )
+                    )
+                }
+
                 val updatedUser = UserAccount(
                     email = email,
-                    deviceId = rawDeviceId,
-                    deviceModel = rawDeviceModel,
+                    deviceId = if (shouldBindEmpty) currentDeviceId else rawDeviceId,
+                    deviceModel = if (shouldBindEmpty) currentDeviceModel else rawDeviceModel,
                     isApproved = isApproved,
                     isAdmin = rawAdmin,
                     role = if (rawAdmin) "admin" else rawRole,

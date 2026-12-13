@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.accounts.AccountManager
 import android.app.Activity
 import android.content.Context
 import android.widget.Toast
@@ -176,6 +177,46 @@ private fun CyberLoginView(
     var emailInput by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
 
+    val authState by authViewModel.authState.collectAsState()
+    LaunchedEffect(authState) {
+        if (authState !is CyberAuthState.Loading) {
+            isSubmitting = false
+        }
+    }
+
+    val accountChooserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        isSubmitting = false
+        if (result.resultCode == Activity.RESULT_OK) {
+            val chosenEmail = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+            if (!chosenEmail.isNullOrBlank()) {
+                authViewModel.loginWithEmail(context, chosenEmail, isVerifiedGoogleSignIn = false)
+            } else {
+                Toast.makeText(context, "No Google account selected", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun launchGoogleAccountChooserFallback() {
+        try {
+            val chooserIntent = AccountManager.newChooseAccountIntent(
+                null,
+                null,
+                arrayOf("com.google"),
+                null,
+                null,
+                null,
+                null
+            )
+            isSubmitting = true
+            accountChooserLauncher.launch(chooserIntent)
+        } catch (ex: Exception) {
+            isSubmitting = false
+            Toast.makeText(context, "Google account picker unavailable: ${ex.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
     val googleSignInLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -185,13 +226,21 @@ private fun CyberLoginView(
             val account = task.getResult(ApiException::class.java)
             val email = account?.email
             if (!email.isNullOrBlank()) {
-                authViewModel.loginWithEmail(context, email)
+                authViewModel.loginWithEmail(context, email, isVerifiedGoogleSignIn = true)
             } else {
                 Toast.makeText(context, "No email returned from Google", Toast.LENGTH_SHORT).show()
             }
         } catch (e: ApiException) {
-            if (e.statusCode != 12501) { // User canceled
-                Toast.makeText(context, "Google Sign-In (${e.statusCode}): ${e.message}", Toast.LENGTH_LONG).show()
+            when (e.statusCode) {
+                12501 -> { /* User canceled */ }
+                10 -> {
+                    // DEVELOPER_ERROR (SHA-1 not registered in Firebase Console for this package/signing key):
+                    // fall back seamlessly to the system Google account chooser so login still works.
+                    launchGoogleAccountChooserFallback()
+                }
+                else -> {
+                    Toast.makeText(context, "Google Sign-In (${e.statusCode}): ${e.message}", Toast.LENGTH_LONG).show()
+                }
             }
         } catch (e: Exception) {
             Toast.makeText(context, "Sign-In Error: ${e.message}", Toast.LENGTH_LONG).show()
@@ -313,7 +362,7 @@ private fun CyberLoginView(
                             googleSignInLauncher.launch(client.signInIntent)
                         } catch (e: Exception) {
                             isSubmitting = false
-                            Toast.makeText(context, "Google Sign-In unavailable: ${e.message}", Toast.LENGTH_SHORT).show()
+                            launchGoogleAccountChooserFallback()
                         }
                     },
                     modifier = Modifier
