@@ -11,6 +11,24 @@ let isDriverRunning = false;
 let isAudioRelayRunning = false;
 let statusPollInterval = null;
 let streamViewer = null;
+let lastStreamLogAt = 0;
+
+function logRenderer(level, source, message, details = null) {
+    try {
+        window.dasmoAPI?.logRendererEvent?.(level, source, message, details);
+    } catch (_) {}
+}
+
+window.addEventListener('error', (event) => {
+    const errText = event?.error?.stack || event?.message || 'Unknown window error';
+    logRenderer('error', 'WindowError', errText, `${event?.filename || ''}:${event?.lineno || 0}`);
+});
+
+window.addEventListener('unhandledrejection', (event) => {
+    const reason = event?.reason;
+    const msg = reason?.stack || reason?.message || String(reason || 'Unhandled promise rejection');
+    logRenderer('error', 'UnhandledRejection', msg);
+});
 
 let currentCamBgMode = 'raw';
 let studioSelectedBgColor = '#ffffff';
@@ -488,7 +506,10 @@ function initNavigation() {
 
             if (view === 'dashboard') document.getElementById('viewDashboard').style.display = 'flex';
             if (view === 'drivers') document.getElementById('viewDrivers').style.display = 'flex';
-            if (view === 'settings') document.getElementById('viewSettings').style.display = 'flex';
+            if (view === 'settings') {
+                document.getElementById('viewSettings').style.display = 'flex';
+                refreshDiagnosticLogsView();
+            }
         });
     });
 }
@@ -1437,6 +1458,47 @@ async function initSettings() {
     });
 
     setTimeout(() => checkDesktopUpdates(false), 3000);
+    initDiagnosticLogs();
+}
+
+async function refreshDiagnosticLogsView() {
+    const pathEl = document.getElementById('logsFolderPath');
+    const preEl = document.getElementById('diagnosticLogsPreview');
+    if (!window.dasmoAPI?.getLogsInfo) return;
+    try {
+        const info = await window.dasmoAPI.getLogsInfo();
+        if (pathEl && info?.logsDir) {
+            setTextIfChanged(pathEl, `Folder: ${info.logsDir}`);
+        }
+        if (preEl) {
+            setTextIfChanged(preEl, info?.preview || 'No log entries recorded yet.');
+            preEl.scrollTop = preEl.scrollHeight;
+        }
+    } catch (err) {
+        if (preEl) setTextIfChanged(preEl, `Failed to load logs: ${err?.message || err}`);
+    }
+}
+
+function initDiagnosticLogs() {
+    document.getElementById('btnRefreshLogs')?.addEventListener('click', () => {
+        refreshDiagnosticLogsView();
+    });
+
+    document.getElementById('btnOpenLogsFolder')?.addEventListener('click', async () => {
+        await window.dasmoAPI?.openLogsFolder?.();
+    });
+
+    const copyBtn = document.getElementById('btnCopyDiagnosticLogs');
+    copyBtn?.addEventListener('click', async () => {
+        const res = await window.dasmoAPI?.copyDiagnosticLogs?.();
+        if (res?.success && copyBtn) {
+            const orig = copyBtn.innerText;
+            copyBtn.innerText = 'Copied!';
+            setTimeout(() => { copyBtn.innerText = orig; }, 1600);
+        }
+    });
+
+    refreshDiagnosticLogsView();
 }
 
 async function checkDesktopUpdates(isManual = false) {
@@ -1561,6 +1623,11 @@ class UltraLowLatencyStreamViewer {
             this.ws.onerror = () => {
                 clearTimeout(timeout);
                 if (!wsOpened) {
+                    const now = Date.now();
+                    if (now - lastStreamLogAt > 10000) {
+                        lastStreamLogAt = now;
+                        logRenderer('warn', 'StreamViewer', `WebSocket connect failed for ${device.ip}:${device.port}, falling back to HTTP stream`);
+                    }
                     this._startFetchStream(device);
                 }
             };
@@ -1653,6 +1720,11 @@ class UltraLowLatencyStreamViewer {
                 this.lastFrameAt = Date.now();
             };
             this.img.onerror = () => {
+                const now = Date.now();
+                if (now - lastStreamLogAt > 10000) {
+                    lastStreamLogAt = now;
+                    logRenderer('warn', 'StreamViewer', `MJPEG stream frame error for ${device.ip}:${device.port}`);
+                }
                 if (!this.retryTimer && activeDevice && activeDevice.ip === device.ip && this.mode === 'img') {
                     this.retryTimer = setTimeout(() => {
                         this.retryTimer = null;

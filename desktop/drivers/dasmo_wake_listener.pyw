@@ -5,6 +5,9 @@ Silently listens for UDP broadcast wake packets from the DASMO Android App on po
 - If Desktop software IS running: forwards wake payload via HTTP localhost:8089/wake so unicast UDP packets are never lost.
 Uses ~10MB RAM, 0% CPU.
 """
+import re
+import logging
+from logging.handlers import RotatingFileHandler
 import socket
 import json
 import subprocess
@@ -18,6 +21,46 @@ import urllib.parse
 WAKE_PORT = 8089
 LOCK_FILE = os.path.join(tempfile.gettempdir(), "dasmo_wake_listener.lock")
 PENDING_WAKE_FILE = os.path.join(tempfile.gettempdir(), "dasmo_pending_wake.json")
+UPGRADE_LOCK_FILE = os.path.join(
+    os.environ.get("ProgramData") or tempfile.gettempdir(),
+    "DASMO_CyberCapture_Upgrading.lock",
+)
+APPDATA_DIR = os.path.join(
+    os.environ.get("APPDATA") or os.path.expanduser("~"),
+    "dasmo-cyber-capture-desktop",
+)
+CONTROL_FILE = os.path.join(APPDATA_DIR, "control.json")
+LOG_FILE = os.path.join(APPDATA_DIR, "logs", "wake_watchdog.log")
+
+
+def _setup_logger():
+    log = logging.getLogger("dasmo_wake_watchdog")
+    if log.handlers:
+        return log
+    log.setLevel(logging.INFO)
+    try:
+        os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+        handler = RotatingFileHandler(LOG_FILE, maxBytes=512 * 1024, backupCount=1, encoding="utf-8")
+        formatter = logging.Formatter("[%(asctime)s] [%(levelname)s] [pid=%(process)d] %(message)s")
+        handler.setFormatter(formatter)
+        log.addHandler(handler)
+    except Exception:
+        log.addHandler(logging.NullHandler())
+    return log
+
+
+logger = _setup_logger()
+
+
+def is_installer_upgrading():
+    try:
+        if os.path.exists(UPGRADE_LOCK_FILE):
+            age = time.time() - os.path.getmtime(UPGRADE_LOCK_FILE)
+            if 0 <= age < 180:
+                return True
+    except Exception:
+        pass
+    return False
 
 
 def is_pid_alive(pid):
@@ -84,28 +127,50 @@ def find_desktop_executable():
             for i in range(winreg.QueryInfoKey(key)[1]):
                 name, val, _ = winreg.EnumValue(key, i)
                 if "DASMO CYBER CAPTURE.exe" in val:
-                    exe_path = val.split("--")[0].strip().strip('"').strip()
-                    if os.path.exists(exe_path):
-                        return exe_path
+                    m = re.match(r'^\s*"?([^"]+?\.[Ee][Xx][Ee])"?(?:\s|$)', val)
+                    if m and os.path.exists(m.group(1)):
+                        return m.group(1)
     except Exception:
         pass
     return None
 
 
-def relay_to_running_desktop(phone_ip, port, phone_name):
+def get_relay_ports():
+    ports = []
     try:
-        params = urllib.parse.urlencode({
-            "phone_ip": phone_ip,
-            "port": str(port),
-            "phone_name": phone_name
-        })
-        url = f"http://127.0.0.1:{WAKE_PORT}/wake?{params}"
-        req = urllib.request.Request(url)
-        with urllib.request.urlopen(req, timeout=1.5) as resp:
-            resp.read()
-        return True
+        if os.path.exists(CONTROL_FILE):
+            with open(CONTROL_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            cport = int(data.get("controlPort") or 0)
+            cpid = int(data.get("pid") or 0)
+            if cport > 0 and (cpid <= 0 or is_pid_alive(cpid)):
+                ports.append(cport)
     except Exception:
-        return False
+        pass
+    if WAKE_PORT not in ports:
+        ports.append(WAKE_PORT)
+    return ports
+
+
+def relay_to_running_desktop(phone_ip, port, phone_name):
+    params = urllib.parse.urlencode({
+        "phone_ip": phone_ip,
+        "port": str(port),
+        "phone_name": phone_name
+    })
+    for target_port in get_relay_ports():
+        try:
+            url = f"http://127.0.0.1:{target_port}/wake?{params}"
+            req = urllib.request.Request(url)
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
+                resp.read()
+            logger.info("Relayed WAKE to running desktop via 127.0.0.1:%s for %s (%s:%s)", target_port, phone_name, phone_ip, port)
+            return True
+        except Exception:
+            continue
+    logger.warning("Relay failed on local ports; wrote pending wake file for %s (%s:%s)", phone_name, phone_ip, port)
+    write_pending_wake(phone_ip, port, phone_name)
+    return False
 
 
 def write_pending_wake(phone_ip, port, phone_name):
@@ -123,6 +188,9 @@ def write_pending_wake(phone_ip, port, phone_name):
 
 
 def launch_desktop(phone_ip="", port=8080, phone_name="DASMO Phone"):
+    if is_installer_upgrading():
+        logger.info("Skipped desktop launch because MSI installer upgrade lock is active")
+        return False
     exe = find_desktop_executable()
     if exe:
         try:
@@ -136,16 +204,21 @@ def launch_desktop(phone_ip="", port=8080, phone_name="DASMO Phone"):
                 creationflags=0x00000008 | 0x00000200 | 0x08000000,  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
                 close_fds=True
             )
+            logger.info("Launched desktop silently (--hidden) from %s for %s (%s:%s)", exe, phone_name, phone_ip, port)
             return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.error("Failed launching desktop exe %s: %s", exe, e)
+    else:
+        logger.warning("Could not locate DASMO CYBER CAPTURE.exe for wake from %s", phone_ip)
     return False
 
 
 def main():
     if not acquire_single_instance_lock():
+        logger.info("Another wake watchdog instance is already active; exiting cleanly")
         sys.exit(0)
 
+    logger.info("Wake watchdog starting (lock=%s)", LOCK_FILE)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 
@@ -155,12 +228,15 @@ def main():
             sock.bind(('0.0.0.0', WAKE_PORT))
             bound = True
             break
-        except Exception:
+        except Exception as e:
+            logger.warning("UDP bind on 0.0.0.0:%s retrying (%s)", WAKE_PORT, e)
             time.sleep(2)
 
     if not bound:
+        logger.error("Failed to bind UDP 0.0.0.0:%s after retries; exiting", WAKE_PORT)
         sys.exit(0)
 
+    logger.info("UDP wake listener active on 0.0.0.0:%s", WAKE_PORT)
     last_launch_time = 0.0
     last_relay_time = 0.0
 
@@ -200,7 +276,8 @@ def main():
                 if now - last_launch_time > 4.0:
                     last_launch_time = now
                     launch_desktop(phone_ip, port, phone_name)
-        except Exception:
+        except Exception as e:
+            logger.exception("Unexpected error in wake watchdog loop: %s", e)
             time.sleep(0.5)
 
 

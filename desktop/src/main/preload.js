@@ -79,6 +79,13 @@ contextBridge.exposeInMainWorld('dasmoAPI', {
     copyImageToClipboard: (dataUrl) => ipcRenderer.invoke('capture:copy-image', dataUrl),
     saveImageToFile: (params) => ipcRenderer.invoke('capture:save-image', params),
 
+    // Diagnostic Logs
+    getLogsInfo: () => ipcRenderer.invoke('logs:get-info'),
+    openLogsFolder: () => ipcRenderer.invoke('logs:open-folder'),
+    copyDiagnosticLogs: () => ipcRenderer.invoke('logs:copy-diagnostics'),
+    logRendererEvent: (level, source, message, details = null) =>
+        ipcRenderer.send('logs:renderer-event', { level, source, message, details }),
+
     // External URLs
     openExternal: (url) => ipcRenderer.invoke('shell:open-external', url)
 });

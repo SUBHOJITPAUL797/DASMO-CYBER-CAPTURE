@@ -9,6 +9,77 @@ const { HardwareDriverBridge, getDriverScriptPath, resolvePythonExecutable } = r
 const { BackgroundRemovalManager } = require('./bg_manager');
 const { checkForDesktopUpdates } = require('./updater');
 const { WakeServer } = require('./wake_server');
+const { logger } = require('./logger');
+
+const APP_RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+const APP_RUN_VALUE = 'DASMO CYBER CAPTURE';
+
+function getUserDataDirSafe() {
+    try {
+        return app.getPath('userData');
+    } catch (_) {
+        return path.join(process.env.APPDATA || os.homedir(), 'dasmo-cyber-capture-desktop');
+    }
+}
+
+const USER_DATA_DIR = getUserDataDirSafe();
+const CONTROL_FILE = path.join(USER_DATA_DIR, 'control.json');
+const SETTINGS_FILE = path.join(USER_DATA_DIR, 'app_settings.json');
+
+logger.init(USER_DATA_DIR);
+logger.hookConsole();
+
+function logLaunch(message, extra = null) {
+    logger.info('Lifecycle', message, extra);
+}
+
+process.on('uncaughtException', (err) => {
+    logger.error('Main:uncaughtException', err?.stack || err?.message || String(err));
+});
+
+process.on('unhandledRejection', (reason) => {
+    logger.error('Main:unhandledRejection', reason?.stack || reason?.message || String(reason));
+});
+
+function readAppSettings() {
+    try {
+        if (fs.existsSync(SETTINGS_FILE)) {
+            return JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8')) || {};
+        }
+    } catch (_) {}
+    return {};
+}
+
+function writeAppSettings(patch) {
+    try {
+        const next = { ...readAppSettings(), ...patch };
+        fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
+        fs.writeFileSync(SETTINGS_FILE, JSON.stringify(next, null, 2));
+        return next;
+    } catch (_) {
+        return {};
+    }
+}
+
+function isPidAlive(pid) {
+    const n = Number(pid);
+    if (!Number.isInteger(n) || n <= 0) return false;
+    try {
+        process.kill(n, 0);
+        return true;
+    } catch (e) {
+        return e && e.code === 'EPERM';
+    }
+}
+
+function readControlInfo() {
+    try {
+        if (!fs.existsSync(CONTROL_FILE)) return null;
+        const data = JSON.parse(fs.readFileSync(CONTROL_FILE, 'utf-8'));
+        if (data && typeof data === 'object') return data;
+    } catch (_) {}
+    return null;
+}
 
 function isSilentArgv(argvList) {
     const args = argvList || [];
@@ -20,27 +91,62 @@ function isSilentArgv(argvList) {
     );
 }
 
-function sendLocalControlRequest(pathname, timeoutMs = 800) {
+function sendHttpLoopback(port, pathname, timeoutMs = 600) {
     return new Promise((resolve) => {
-        const req = http.get({
-            host: '127.0.0.1',
-            port: 8089,
-            path: pathname,
-            timeout: timeoutMs
-        }, (res) => {
-            res.resume();
-            resolve(res.statusCode >= 200 && res.statusCode < 300);
-        });
-        req.on('error', () => resolve(false));
-        req.on('timeout', () => {
-            req.destroy();
+        if (!port || port <= 0 || port > 65535) {
             resolve(false);
-        });
+            return;
+        }
+        let settled = false;
+        const finish = (ok) => {
+            if (!settled) {
+                settled = true;
+                resolve(ok);
+            }
+        };
+        try {
+            const req = http.get({
+                host: '127.0.0.1',
+                port,
+                path: pathname,
+                timeout: timeoutMs
+            }, (res) => {
+                res.resume();
+                finish(res.statusCode >= 200 && res.statusCode < 300);
+            });
+            req.on('error', () => finish(false));
+            req.on('timeout', () => {
+                try { req.destroy(); } catch (_) {}
+                finish(false);
+            });
+        } catch (_) {
+            finish(false);
+        }
     });
+}
+
+async function sendLocalControlRequest(pathname, timeoutMs = 700) {
+    const ports = [];
+    const ctrl = readControlInfo();
+    if (ctrl?.controlPort && ctrl.pid !== process.pid && (!ctrl.pid || isPidAlive(ctrl.pid))) {
+        ports.push(Number(ctrl.controlPort));
+    }
+    if (!ports.includes(8089)) {
+        ports.push(8089);
+    }
+    for (const p of ports) {
+        if (await sendHttpLoopback(p, pathname, timeoutMs)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 let gotTheLock = app.requestSingleInstanceLock();
 let wantMainWindowVisible = !isSilentArgv(process.argv);
+let hasStartedLifecycle = false;
+let queuedWakeArgv = null;
+let queuedWakePayload = null;
 
 let mainWindow = null;
 let popoutWindow = null;
@@ -54,6 +160,7 @@ let isRendererReady = false;
 const pendingRendererMessages = [];
 
 const PENDING_WAKE_FILE = path.join(os.tmpdir(), 'dasmo_pending_wake.json');
+logLaunch('process_start', { packaged: app.isPackaged, gotTheLock, wantMainWindowVisible, argv: process.argv.slice(1) });
 
 function sendToRenderer(channel, payload) {
     if (mainWindow && !mainWindow.isDestroyed() && isRendererReady) {
@@ -102,8 +209,15 @@ function createMainWindow(forceVisible = false) {
     if (forceVisible) {
         wantMainWindowVisible = true;
     }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        if (wantMainWindowVisible) {
+            openAndFocusMainWindow();
+        }
+        return;
+    }
     const shouldShow = forceVisible || wantMainWindowVisible;
     isRendererReady = false;
+    logLaunch('createMainWindow', { shouldShow });
     mainWindow = new BrowserWindow({
         width: 1120,
         height: 760,
@@ -124,7 +238,28 @@ function createMainWindow(forceVisible = false) {
         }
     });
 
-    mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
+    const rendererHtml = path.join(__dirname, '../renderer/index.html');
+    mainWindow.loadFile(rendererHtml);
+
+    let loadRetryCount = 0;
+    mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription) => {
+        logLaunch('did-fail-load', { errorCode, errorDescription });
+        if (loadRetryCount < 2 && mainWindow && !mainWindow.isDestroyed()) {
+            loadRetryCount++;
+            setTimeout(() => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                    mainWindow.loadFile(rendererHtml);
+                }
+            }, 350);
+        }
+    });
+
+    mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
+        if (level >= 2) {
+            const lvl = level >= 3 ? 'ERROR' : 'WARN';
+            logger.write(lvl, 'RendererConsole', message, sourceId ? `${path.basename(sourceId)}:${line}` : `line:${line}`);
+        }
+    });
 
     mainWindow.webContents.once('did-finish-load', () => {
         isRendererReady = true;
@@ -140,7 +275,8 @@ function createMainWindow(forceVisible = false) {
         }
     });
 
-    mainWindow.webContents.on('render-process-gone', () => {
+    mainWindow.webContents.on('render-process-gone', (event, details) => {
+        logLaunch('render-process-gone', details);
         const shouldReopen = wantMainWindowVisible;
         try {
             if (mainWindow && !mainWindow.isDestroyed()) {
@@ -172,6 +308,11 @@ function createMainWindow(forceVisible = false) {
 function ensureWindowOnVisibleDisplay(win) {
     try {
         const bounds = win.getBounds();
+        if (!bounds || bounds.width < 400 || bounds.height < 300) {
+            win.setSize(1120, 760);
+            win.center();
+            return;
+        }
         const displays = screen.getAllDisplays();
         const intersectsAny = displays.some(d => {
             const area = d.workArea;
@@ -218,6 +359,7 @@ function openAndFocusMainWindow() {
         }, 120);
     } catch (e) {
         console.warn('[Window Focus Warning]', e.message);
+        logLaunch('openAndFocusMainWindow_error', e.message);
         try {
             mainWindow.destroy();
         } catch (_) {}
@@ -410,6 +552,14 @@ function updateTrayMenu() {
             }
         },
         {
+            label: 'Open Logs Folder',
+            click: () => {
+                if (logger.logsDir) {
+                    shell.openPath(logger.logsDir);
+                }
+            }
+        },
+        {
             label: 'Quit DASMO Cyber Capture',
             click: () => {
                 app.isQuitting = true;
@@ -517,9 +667,16 @@ function ensureWakeWatchdogRegisteredAndRunning() {
             }
         }
 
-        // Register in HKCU Run so wake listener starts with Windows even if main app is later exited
-        const regCmd = `reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v DasmoCyberWakeWatchdog /t REG_SZ /d "\\"${launcherExe}\\" \\"${watchdogScript}\\"" /f`;
-        exec(regCmd, { windowsHide: true }, () => {});
+        // Only update HKCU Run registration from the installed packaged executable
+        if (app.isPackaged) {
+            execFile('reg.exe', [
+                'add', APP_RUN_KEY,
+                '/v', 'DasmoCyberWakeWatchdog',
+                '/t', 'REG_SZ',
+                '/d', `"${launcherExe}" "${watchdogScript}"`,
+                '/f'
+            ], { windowsHide: true }, () => {});
+        }
 
         // Start watchdog silently if not already active (dasmo_wake_listener enforces single-instance lock)
         const child = spawn(launcherExe, [watchdogScript], {
@@ -530,6 +687,39 @@ function ensureWakeWatchdogRegisteredAndRunning() {
         child.unref();
     } catch (e) {
         console.warn('[Main] Wake watchdog setup notice:', e.message);
+    }
+}
+
+function getAutostartEnabled() {
+    const prefs = readAppSettings();
+    if (typeof prefs.autoStart === 'boolean') {
+        return prefs.autoStart;
+    }
+    return true;
+}
+
+function syncWindowsAutostart(enable) {
+    if (!app.isPackaged || process.platform !== 'win32') return;
+    try {
+        // Remove legacy unquoted electron.app.Electron Run value if present
+        try {
+            app.setLoginItemSettings({ openAtLogin: false, path: process.execPath, args: ['--hidden'] });
+        } catch (_) {}
+        execFile('reg.exe', ['delete', APP_RUN_KEY, '/v', 'electron.app.Electron', '/f'], { windowsHide: true }, () => {});
+
+        if (enable) {
+            execFile('reg.exe', [
+                'add', APP_RUN_KEY,
+                '/v', APP_RUN_VALUE,
+                '/t', 'REG_SZ',
+                '/d', `"${process.execPath}" --hidden`,
+                '/f'
+            ], { windowsHide: true }, () => {});
+        } else {
+            execFile('reg.exe', ['delete', APP_RUN_KEY, '/v', APP_RUN_VALUE, '/f'], { windowsHide: true }, () => {});
+        }
+    } catch (e) {
+        console.warn('[Main] Autostart sync warning:', e.message);
     }
 }
 
@@ -563,10 +753,49 @@ function handleWakeArgsOrPendingFile(argvList) {
     } catch (_) {}
 }
 
-function startMainLifecycle() {
-    app.on('second-instance', (event, commandLine) => {
+function ensureWakeServerCreated() {
+    if (wakeServer) return wakeServer;
+    wakeServer = new WakeServer(8089, { controlFilePath: CONTROL_FILE });
+    wakeServer.on('wake', (payload) => {
+        if (!app.isReady() || !discoveryEngine || !driverBridge) {
+            queuedWakePayload = payload;
+            return;
+        }
+        const { phoneIp, port, phoneName, protocol, streamMode, isCameraEnabled, isMicEnabled } = payload;
+        console.log(`[Main] Silent background auto-connect triggered by ${phoneName} (${phoneIp}) via ${protocol} [${streamMode}]`);
+        if (phoneIp) {
+            connectAndStartBridgesInMain(phoneIp, port || 8080, phoneName, true, { streamMode, isCameraEnabled, isMicEnabled });
+        }
+    });
+    wakeServer.on('show', () => {
+        logLaunch('control_show_received', { isReady: app.isReady() });
+        wantMainWindowVisible = true;
         if (app.isReady()) {
+            openAndFocusMainWindow();
+        }
+    });
+    return wakeServer;
+}
+
+function startMainLifecycle() {
+    if (hasStartedLifecycle) return;
+    hasStartedLifecycle = true;
+    logLaunch('startMainLifecycle', { wantMainWindowVisible });
+
+    // Start local loopback /show IPC immediately even BEFORE app.whenReady() resolves
+    // so rapid double-clicks during cold boot reach us instead of killing a booting primary.
+    try {
+        ensureWakeServerCreated().startControlServer();
+    } catch (e) {
+        logLaunch('early_control_server_error', e.message);
+    }
+
+    app.on('second-instance', (event, commandLine) => {
+        logLaunch('second-instance', commandLine);
+        if (app.isReady() && discoveryEngine && driverBridge) {
             handleWakeArgsOrPendingFile(commandLine);
+        } else {
+            queuedWakeArgv = commandLine;
         }
         if (isSilentArgv(commandLine)) {
             return;
@@ -577,80 +806,118 @@ function startMainLifecycle() {
         }
     });
 
+    app.on('child-process-gone', (event, details) => {
+        logLaunch('child-process-gone', details);
+        if (details?.type === 'GPU' && wantMainWindowVisible && mainWindow && !mainWindow.isDestroyed()) {
+            setTimeout(() => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                    try { mainWindow.webContents.invalidate?.(); } catch (_) {}
+                }
+            }, 250);
+        }
+    });
+
     app.whenReady().then(() => {
-        const userDataDir = app.getPath('userData');
-        discoveryEngine = new NetworkDiscoveryEngine(userDataDir);
-        driverBridge = new HardwareDriverBridge();
-        bgManager = new BackgroundRemovalManager();
+        logLaunch('whenReady', { wantMainWindowVisible });
+
+        try {
+            discoveryEngine = new NetworkDiscoveryEngine(USER_DATA_DIR);
+            driverBridge = new HardwareDriverBridge();
+            bgManager = new BackgroundRemovalManager();
+        } catch (e) {
+            logLaunch('subsystem_init_error', e.stack || e.message);
+        }
+
+        // Always create the UI window & tray first so nothing downstream can suppress UI creation
+        try {
+            createMainWindow();
+        } catch (e) {
+            logLaunch('createMainWindow_error', e.stack || e.message);
+        }
+        try {
+            createTray();
+        } catch (e) {
+            logLaunch('createTray_error', e.stack || e.message);
+        }
+
+        // Guarantee window visibility if user requested visible launch and ready-to-show was delayed
+        if (wantMainWindowVisible) {
+            setTimeout(() => {
+                if (wantMainWindowVisible && !app.isQuitting && (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible())) {
+                    logLaunch('visibility_watchdog_show');
+                    openAndFocusMainWindow();
+                }
+            }, 900);
+        }
 
         // Warm up AI background removal worker in background
         setTimeout(() => {
-            bgManager?.startWorker();
+            try { bgManager?.startWorker(); } catch (_) {}
         }, 2000);
 
-        createMainWindow();
-        createTray();
-
-        // Auto-Wake Server: Listens on UDP 8089 and HTTP 8089 for phone Start Stream pulses & local /show
-        wakeServer = new WakeServer();
-        wakeServer.on('wake', ({ phoneIp, port, phoneName, protocol, streamMode, isCameraEnabled, isMicEnabled }) => {
-            console.log(`[Main] Silent background auto-connect triggered by ${phoneName} (${phoneIp}) via ${protocol} [${streamMode}]`);
-            if (phoneIp) {
-                connectAndStartBridgesInMain(phoneIp, port || 8080, phoneName, true, { streamMode, isCameraEnabled, isMicEnabled });
-            }
-        });
-        wakeServer.on('show', () => {
-            openAndFocusMainWindow();
-        });
-        wakeServer.start();
-
-        // Register Electron tray autostart (--hidden) and lightweight pythonw wake watchdog
+        // Start full UDP + HTTP 8089 WakeServer listeners
         try {
-            const settings = app.getLoginItemSettings({ path: process.execPath, args: ['--hidden'] });
-            if (!settings.openAtLogin) {
-                app.setLoginItemSettings({
-                    openAtLogin: true,
-                    path: process.execPath,
-                    args: ['--hidden']
-                });
-            }
-        } catch (_) {}
+            ensureWakeServerCreated().start();
+        } catch (e) {
+            logLaunch('wakeServer_start_error', e.message);
+        }
+
+        // Sync quoted HKCU Run autostart & lightweight pythonw wake watchdog
+        syncWindowsAutostart(getAutostartEnabled());
 
         setTimeout(() => {
             ensureWakeWatchdogRegisteredAndRunning();
+            if (queuedWakePayload) {
+                const p = queuedWakePayload;
+                queuedWakePayload = null;
+                if (p.phoneIp) {
+                    connectAndStartBridgesInMain(p.phoneIp, p.port || 8080, p.phoneName, true, p);
+                }
+            }
+            if (queuedWakeArgv) {
+                const argv = queuedWakeArgv;
+                queuedWakeArgv = null;
+                handleWakeArgsOrPendingFile(argv);
+            }
             handleWakeArgsOrPendingFile(process.argv);
         }, 800);
 
-        discoveryEngine.on('device_discovered', (device) => {
-            sendToRenderer('discovery:device_found', device);
+        if (discoveryEngine && driverBridge) {
+            discoveryEngine.on('device_discovered', (device) => {
+                sendToRenderer('discovery:device_found', device);
 
-            // Auto-connect & sync active bridges strictly matching phone's stream mode (Cam+Mic, Cam-Only, or Mic-Only)
-            if (device?.status?.is_streaming === true) {
-                const st = driverBridge.getStatus();
-                const wantCam = device.status?.is_camera_enabled !== undefined ? !!device.status.is_camera_enabled : true;
-                const wantMic = device.status?.is_mic_enabled !== undefined ? !!device.status.is_mic_enabled : true;
-                const needsSync = !activeConnectedDevice ||
-                    (activeConnectedDevice.ip === device.ip && ((wantCam !== st.isActive) || (wantMic !== st.isAudioActive)));
-                if (needsSync) {
-                    connectAndStartBridgesInMain(device.ip, device.port || 8080, device.name, false);
+                // Auto-connect & sync active bridges strictly matching phone's stream mode (Cam+Mic, Cam-Only, or Mic-Only)
+                if (device?.status?.is_streaming === true) {
+                    const st = driverBridge.getStatus();
+                    const wantCam = device.status?.is_camera_enabled !== undefined ? !!device.status.is_camera_enabled : true;
+                    const wantMic = device.status?.is_mic_enabled !== undefined ? !!device.status.is_mic_enabled : true;
+                    const needsSync = !activeConnectedDevice ||
+                        (activeConnectedDevice.ip === device.ip && ((wantCam !== st.isActive) || (wantMic !== st.isAudioActive)));
+                    if (needsSync) {
+                        connectAndStartBridgesInMain(device.ip, device.port || 8080, device.name, false);
+                    }
                 }
+            });
+
+            discoveryEngine.on('device_lost', (deviceId) => {
+                sendToRenderer('discovery:device_lost', deviceId);
+            });
+
+            driverBridge.on('status_change', (data) => {
+                sendToRenderer('driver:status_change', data);
+                updateTrayMenu();
+            });
+
+            driverBridge.on('audio_status_change', (data) => {
+                sendToRenderer('driver:audio_status_change', data);
+            });
+
+            try {
+                discoveryEngine.startDiscovery();
+            } catch (e) {
+                logLaunch('discovery_start_error', e.message);
             }
-        });
-
-        discoveryEngine.on('device_lost', (deviceId) => {
-            sendToRenderer('discovery:device_lost', deviceId);
-        });
-
-        driverBridge.on('status_change', (data) => {
-            sendToRenderer('driver:status_change', data);
-            updateTrayMenu();
-        });
-
-        driverBridge.on('audio_status_change', (data) => {
-            sendToRenderer('driver:audio_status_change', data);
-        });
-
-        discoveryEngine.startDiscovery();
+        }
 
         app.on('activate', () => {
             if (!mainWindow || mainWindow.isDestroyed()) {
@@ -677,7 +944,78 @@ function startMainLifecycle() {
     });
 }
 
+function sleepMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function listOtherDesktopMainProcesses() {
+    return new Promise((resolve) => {
+        if (process.platform !== 'win32') {
+            resolve([]);
+            return;
+        }
+        if (!app.isPackaged) {
+            const ctrl = readControlInfo();
+            resolve(ctrl?.pid && ctrl.pid !== process.pid && isPidAlive(ctrl.pid) ? [Number(ctrl.pid)] : []);
+            return;
+        }
+        execFile('tasklist.exe', ['/FI', 'IMAGENAME eq DASMO CYBER CAPTURE.exe', '/FO', 'CSV', '/NH'], { windowsHide: true }, (err, stdout) => {
+            if (err || !stdout) {
+                resolve([]);
+                return;
+            }
+            const pids = [];
+            for (const line of stdout.split(/\r?\n/)) {
+                const match = line.match(/"DASMO CYBER CAPTURE\.exe","(\d+)"/i);
+                if (match) {
+                    const p = Number(match[1]);
+                    if (p > 0 && p !== process.pid) pids.push(p);
+                }
+            }
+            resolve(pids);
+        });
+    });
+}
+
+function killOtherDesktopInstancesTree() {
+    return new Promise((resolve) => {
+        if (process.platform !== 'win32') {
+            resolve();
+            return;
+        }
+        const ctrl = readControlInfo();
+        if (!app.isPackaged) {
+            if (ctrl?.pid && ctrl.pid !== process.pid && isPidAlive(ctrl.pid)) {
+                execFile('taskkill.exe', ['/F', '/T', '/PID', String(ctrl.pid)], { windowsHide: true }, () => resolve());
+            } else {
+                resolve();
+            }
+            return;
+        }
+        execFile('taskkill.exe', ['/F', '/T', '/FI', `PID ne ${process.pid}`, '/IM', 'DASMO CYBER CAPTURE.exe'], { windowsHide: true }, () => {
+            if (ctrl?.pid && ctrl.pid !== process.pid && isPidAlive(ctrl.pid)) {
+                execFile('taskkill.exe', ['/F', '/T', '/PID', String(ctrl.pid)], { windowsHide: true }, () => resolve());
+            } else {
+                resolve();
+            }
+        });
+    });
+}
+
+function cleanupStaleSingleInstanceLocks() {
+    for (const fileName of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+        try {
+            const p = path.join(USER_DATA_DIR, fileName);
+            if (fs.existsSync(p)) fs.unlinkSync(p);
+        } catch (_) {}
+    }
+    try {
+        if (fs.existsSync(CONTROL_FILE)) fs.unlinkSync(CONTROL_FILE);
+    } catch (_) {}
+}
+
 async function resolveSecondaryLaunch() {
+    logLaunch('resolveSecondaryLaunch_begin', { argv: process.argv.slice(1) });
     if (isSilentArgv(process.argv)) {
         const wakeIpArg = (process.argv || []).find(a => a.startsWith('--wake-ip='));
         if (wakeIpArg) {
@@ -686,48 +1024,92 @@ async function resolveSecondaryLaunch() {
             const nameArg = (process.argv || []).find(a => a.startsWith('--wake-name='));
             const port = portArg ? parseInt(portArg.slice('--wake-port='.length), 10) || 8080 : 8080;
             const phoneName = nameArg ? nameArg.slice('--wake-name='.length).trim() : '';
-            await sendLocalControlRequest(
+            const ok = await sendLocalControlRequest(
                 `/wake?phone_ip=${encodeURIComponent(wakeIp)}&port=${port}&phone_name=${encodeURIComponent(phoneName)}`,
                 800
             );
+            if (!ok) {
+                try {
+                    fs.writeFileSync(PENDING_WAKE_FILE, JSON.stringify({
+                        phoneIp: wakeIp,
+                        port,
+                        phoneName,
+                        timestamp: Date.now() / 1000
+                    }));
+                } catch (_) {}
+            }
         }
         app.exit(0);
         return;
     }
 
-    // Explicit user click to open UI: guarantee existing instance opens even across UIPI / early boot races
-    let shown = await sendLocalControlRequest('/show', 700);
-    if (!shown) {
-        await new Promise(r => setTimeout(r, 450));
-        shown = await sendLocalControlRequest('/show', 700);
-    }
-    if (shown) {
-        app.exit(0);
-        return;
+    // Explicit user click to open UI:
+    // Give an initializing primary instance up to ~3.5s to bring up control IPC (without prematurely killing it).
+    let deadControlTicks = 0;
+    for (let attempt = 0; attempt < 14; attempt++) {
+        if (await sendLocalControlRequest('/show', 550)) {
+            logLaunch('resolveSecondaryLaunch_shown_primary', { attempt });
+            app.exit(0);
+            return;
+        }
+        if (app.requestSingleInstanceLock()) {
+            logLaunch('resolveSecondaryLaunch_acquired_after_wait', { attempt });
+            gotTheLock = true;
+            wantMainWindowVisible = true;
+            startMainLifecycle();
+            return;
+        }
+        const ctrl = readControlInfo();
+        if (ctrl?.pid && ctrl.pid !== process.pid && !isPidAlive(ctrl.pid)) {
+            deadControlTicks++;
+            if (deadControlTicks >= 2) break;
+        }
+        await sleepMs(250);
     }
 
-    // Retry lock briefly in case previous instance just exited
-    if (app.requestSingleInstanceLock()) {
-        gotTheLock = true;
-        wantMainWindowVisible = true;
-        startMainLifecycle();
-        return;
+    // Fallback: existing lock owner is deadlocked/unresponsive with no working UI or IPC server
+    logLaunch('resolveSecondaryLaunch_killing_unresponsive_primary');
+    await killOtherDesktopInstancesTree();
+
+    for (let retry = 0; retry < 12; retry++) {
+        await sleepMs(250);
+        if (app.requestSingleInstanceLock()) {
+            logLaunch('resolveSecondaryLaunch_acquired_after_kill', { retry });
+            gotTheLock = true;
+            wantMainWindowVisible = true;
+            startMainLifecycle();
+            return;
+        }
     }
 
-    // Fallback: existing lock is held by a deadlocked/unresponsive zombie process with no working UI/HTTP server
-    execFile('taskkill.exe', ['/F', '/FI', `PID ne ${process.pid}`, '/IM', 'DASMO CYBER CAPTURE.exe'], { windowsHide: true }, () => {
-        setTimeout(() => {
-            if (app.requestSingleInstanceLock()) {
-                gotTheLock = true;
-                wantMainWindowVisible = true;
-                startMainLifecycle();
-            } else {
-                app.relaunch({ args: process.argv.slice(1).filter(a => !a.startsWith('--hidden') && !a.startsWith('--minimized')) });
-                app.exit(0);
-            }
-        }, 350);
-    });
+    // If zero other app processes remain yet SingletonLock is still orphaned, purge stale lock files and retry
+    const remaining = await listOtherDesktopMainProcesses();
+    if (remaining.length === 0) {
+        logLaunch('resolveSecondaryLaunch_purging_orphaned_singleton_locks');
+        cleanupStaleSingleInstanceLocks();
+        await sleepMs(150);
+        if (app.requestSingleInstanceLock()) {
+            gotTheLock = true;
+            wantMainWindowVisible = true;
+            startMainLifecycle();
+            return;
+        }
+    }
+
+    if (!process.argv.includes('--relaunch-recovery')) {
+        logLaunch('resolveSecondaryLaunch_relaunching');
+        const cleanArgs = process.argv.slice(1).filter(a => !a.startsWith('--hidden') && !a.startsWith('--minimized'));
+        cleanArgs.push('--relaunch-recovery');
+        app.relaunch({ args: cleanArgs });
+    } else {
+        logLaunch('resolveSecondaryLaunch_failed_after_recovery');
+    }
+    app.exit(0);
 }
+
+app.on('window-all-closed', () => {
+    // Keep app running in system tray on Windows
+});
 
 if (gotTheLock) {
     startMainLifecycle();
@@ -943,16 +1325,12 @@ ipcMain.handle('window:popout', (event, streamUrl) => {
 });
 
 ipcMain.handle('autostart:get', () => {
-    const settings = app.getLoginItemSettings({ path: process.execPath, args: ['--hidden'] });
-    return settings.openAtLogin;
+    return getAutostartEnabled();
 });
 
 ipcMain.handle('autostart:set', (event, enable) => {
-    app.setLoginItemSettings({
-        openAtLogin: enable,
-        path: process.execPath,
-        args: enable ? ['--hidden'] : []
-    });
+    writeAppSettings({ autoStart: !!enable });
+    syncWindowsAutostart(!!enable);
     return true;
 });
 
@@ -971,6 +1349,52 @@ ipcMain.handle('app:get-version', () => {
 
 ipcMain.handle('shell:open-external', (event, url) => {
     shell.openExternal(url);
+});
+
+// Diagnostic Logs & Troubleshooting Handlers
+ipcMain.handle('logs:get-info', () => {
+    return logger.getDiagnostics(100);
+});
+
+ipcMain.handle('logs:open-folder', async () => {
+    try {
+        if (!logger.logsDir) return { success: false, error: 'Logs directory not initialized' };
+        fs.mkdirSync(logger.logsDir, { recursive: true });
+        const err = await shell.openPath(logger.logsDir);
+        return { success: !err, logsDir: logger.logsDir, error: err || null };
+    } catch (e) {
+        logger.error('Logs', 'Failed to open logs folder', e.message);
+        return { success: false, error: e.message };
+    }
+});
+
+ipcMain.handle('logs:copy-diagnostics', () => {
+    try {
+        const diag = logger.getDiagnostics(120);
+        const ctrl = readControlInfo();
+        const header = [
+            `DASMO CYBER CAPTURE Diagnostic Bundle`,
+            `Generated: ${new Date().toISOString()}`,
+            `App Version: ${app.getVersion()} | Packaged: ${app.isPackaged}`,
+            `OS: ${os.platform()} ${os.release()} (${os.arch()})`,
+            `Logs Dir: ${diag.logsDir}`,
+            `Control Info: ${ctrl ? JSON.stringify(ctrl) : 'none'}`,
+            `Active Device: ${activeConnectedDevice ? JSON.stringify({ name: activeConnectedDevice.name, ip: activeConnectedDevice.ip, port: activeConnectedDevice.port }) : 'none'}`,
+            ''
+        ].join('\n');
+        clipboard.writeText(`${header}\n${diag.preview}`);
+        return { success: true, logsDir: diag.logsDir };
+    } catch (e) {
+        logger.error('Logs', 'Failed to copy diagnostic bundle', e.message);
+        return { success: false, error: e.message };
+    }
+});
+
+ipcMain.on('logs:renderer-event', (event, payload) => {
+    try {
+        const { level = 'INFO', source = 'Renderer', message = '', details = null } = payload || {};
+        logger.write(String(level).toUpperCase(), `Renderer:${source}`, String(message), details);
+    } catch (_) {}
 });
 
 // Studio AI Photo Background Removal & Matting Handlers

@@ -347,6 +347,21 @@
                         <button class="hud-btn hud-btn-primary" id="btnCheckDesktopUpdates">Check for Updates</button>
                     </div>
                 </div>
+
+                <div class="card">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                        <div>
+                            <div class="card-title" style="margin-bottom: 4px;">Diagnostic Logs &amp; Troubleshooting</div>
+                            <div id="logsFolderPath" style="font-size: 11px; color: var(--text-secondary); font-family: var(--font-mono); word-break: break-all;">Loading logs path...</div>
+                        </div>
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                            <button class="hud-btn" id="btnRefreshLogs">Refresh</button>
+                            <button class="hud-btn" id="btnCopyDiagnosticLogs">Copy Logs</button>
+                            <button class="hud-btn hud-btn-primary" id="btnOpenLogsFolder">Open Logs Folder</button>
+                        </div>
+                    </div>
+                    <pre id="diagnosticLogsPreview" style="background: var(--bg-dark); border: 1px solid var(--border-color); border-radius: 12px; padding: 12px; font-family: var(--font-mono); font-size: 11px; line-height: 1.5; color: #cbd5e1; max-height: 240px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; margin: 0;">Loading recent logs...</pre>
+                </div>
             </div>
         </main>
     </div>
