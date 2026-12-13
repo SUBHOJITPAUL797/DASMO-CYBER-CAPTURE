@@ -16,6 +16,10 @@
 local.properties
 .env
 debug.keystore
+*.jks
+*.keystore
+*.pfx
+*.p12
 
 # Desktop Electron & Node
 desktop/node_modules/

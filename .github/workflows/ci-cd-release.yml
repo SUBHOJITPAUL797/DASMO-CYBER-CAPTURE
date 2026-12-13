@@ -1,0 +1,501 @@
+name: DASMO CYBER CAPTURE CI/CD & Signed Release
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Optional version override (e.g. 1.7.8). Leave blank to auto-increment patch when pushing code changes."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dasmo-ci-cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-version:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    if: github.actor != 'github-actions[bot]' && !contains(github.event.head_commit.message, '[skip ci]')
+    outputs:
+      version: ${{ steps.calc.outputs.version }}
+      version_code: ${{ steps.calc.outputs.version_code }}
+      is_release: ${{ steps.calc.outputs.is_release }}
+      auto_bumped: ${{ steps.calc.outputs.auto_bumped }}
+    steps:
+      - name: Checkout repository with tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute release version & monotonically increasing versionCode
+        id: calc
+        shell: bash
+        env:
+          INPUT_VER: ${{ github.event.inputs.release_version }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 - << 'PY'
+          import os, re, subprocess
+
+          with open("app/build.gradle.kts", "r", encoding="utf-8") as f:
+              gradle_txt = f.read()
+
+          ver_m = re.search(r'versionName\s*=\s*"([^"]+)"', gradle_txt)
+          code_m = re.search(r'versionCode\s*=\s*(\d+)', gradle_txt)
+          base_ver = ver_m.group(1) if ver_m else "1.7.7"
+          base_code = int(code_m.group(1)) if code_m else 26
+
+          tags_raw = subprocess.check_output(["git", "tag", "-l", "v*"], text=True).splitlines()
+          semver_re = re.compile(r'^v?(\d+)\.(\d+)\.(\d+)$')
+
+          def parse_ver(s):
+              m = semver_re.match(s.strip())
+              if not m:
+                  return None
+              return tuple(int(x) for x in m.groups())
+
+          base_tuple = parse_ver(base_ver) or (1, 7, 7)
+          tag_tuples = []
+          for t in tags_raw:
+              pt = parse_ver(t)
+              if pt:
+                  tag_tuples.append(pt)
+
+          is_release = "false" if os.environ.get("EVENT_NAME") == "pull_request" else "true"
+          input_ver = (os.environ.get("INPUT_VER") or "").strip().lstrip("v")
+          auto_bumped = "false"
+
+          if os.environ.get("EVENT_NAME") == "pull_request":
+              resolved = f"{base_tuple[0]}.{base_tuple[1]}.{base_tuple[2]}"
+              resolved_code = base_code
+          elif input_ver and parse_ver(input_ver):
+              t_in = parse_ver(input_ver)
+              resolved = f"{t_in[0]}.{t_in[1]}.{t_in[2]}"
+              tags_at_or_above = [t for t in tag_tuples if t >= base_tuple]
+              resolved_code = base_code + max(1, len(tags_at_or_above)) if t_in > base_tuple else base_code
+          elif base_tuple not in tag_tuples:
+              # Developer manually bumped version before pushing
+              resolved = f"{base_tuple[0]}.{base_tuple[1]}.{base_tuple[2]}"
+              resolved_code = base_code
+          else:
+              # Developer pushed code changes without editing version fields: auto-bump patch
+              highest = max([base_tuple] + tag_tuples)
+              next_tuple = (highest[0], highest[1], highest[2] + 1)
+              resolved = f"{next_tuple[0]}.{next_tuple[1]}.{next_tuple[2]}"
+              tags_at_or_above = [t for t in tag_tuples if t >= base_tuple]
+              resolved_code = base_code + max(1, len(tags_at_or_above))
+              auto_bumped = "true"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={resolved}\n")
+              out.write(f"version_code={resolved_code}\n")
+              out.write(f"is_release={is_release}\n")
+              out.write(f"auto_bumped={auto_bumped}\n")
+
+          print(f"Resolved Version: v{resolved} (versionCode={resolved_code}, release={is_release}, auto_bumped={auto_bumped})")
+          PY
+
+  android-test-audit-build:
+    name: Android Test, Audit & Signed APK
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Sync version strings for build
+        shell: bash
+        env:
+          BUILD_VER: ${{ needs.resolve-version.outputs.version }}
+          BUILD_CODE: ${{ needs.resolve-version.outputs.version_code }}
+        run: |
+          python3 - << 'PY'
+          import os, re
+          ver = os.environ["BUILD_VER"]
+          code = os.environ["BUILD_CODE"]
+
+          with open("app/build.gradle.kts", "r", encoding="utf-8") as f:
+              g = f.read()
+          g = re.sub(r'versionCode\s*=\s*\d+', f'versionCode = {code}', g, count=1)
+          g = re.sub(r'versionName\s*=\s*"[^"]+"', f'versionName = "{ver}"', g, count=1)
+          with open("app/build.gradle.kts", "w", encoding="utf-8") as f:
+              f.write(g)
+
+          for kt_path in [
+              "app/src/main/java/com/example/network/CyberStreamServer.kt",
+              "app/src/main/java/com/example/network/CyberWakeClient.kt",
+          ]:
+              with open(kt_path, "r", encoding="utf-8") as f:
+                  txt = f.read()
+              txt = re.sub(r'put\("version",\s*"[^"]+"\)', f'put("version", "{ver}")', txt)
+              with open(kt_path, "w", encoding="utf-8") as f:
+                  f.write(txt)
+          print(f"Patched Android build version to {ver} ({code})")
+          PY
+
+      - name: Run Android Unit Tests & Robolectric Suite
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Run Android Static Lint Audit
+        run: ./gradlew lintDebug --no-daemon
+
+      - name: Upload Android Test & Lint Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-audit-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest
+            app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Build & Sign Release APK
+        shell: bash
+        env:
+          BUILD_VER: ${{ needs.resolve-version.outputs.version }}
+          IS_RELEASE: ${{ needs.resolve-version.outputs.is_release }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "${{ github.workspace }}/my-upload-key.jks"
+            export KEYSTORE_PATH="${{ github.workspace }}/my-upload-key.jks"
+            ./gradlew assembleRelease --no-daemon
+
+            RAW_APK="app/build/outputs/apk/release/app-release.apk"
+            if [ ! -f "$RAW_APK" ]; then
+              echo "ERROR: Expected signed APK at $RAW_APK not found"
+              exit 1
+            fi
+
+            APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
+            if [ -n "$APKSIGNER" ]; then
+              "$APKSIGNER" verify --verbose --print-certs "$RAW_APK"
+            fi
+
+            OUT_APK="DASMO_CYBER_CAPTURE_v${BUILD_VER}.apk"
+            cp "$RAW_APK" "$OUT_APK"
+            sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
+            cat "${OUT_APK}.sha256"
+          elif [ "$IS_RELEASE" = "false" ]; then
+            echo "Pull request without signing secrets: compiling Debug APK as build check."
+            ./gradlew assembleDebug --no-daemon
+            cp "app/build/outputs/apk/debug/app-debug.apk" "DASMO_CYBER_CAPTURE_v${BUILD_VER}.apk"
+            sha256sum "DASMO_CYBER_CAPTURE_v${BUILD_VER}.apk" > "DASMO_CYBER_CAPTURE_v${BUILD_VER}.apk.sha256"
+          else
+            echo "ERROR: Missing ANDROID_KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD repository secrets for signed release."
+            exit 1
+          fi
+
+      - name: Clean temporary Android keystore
+        if: always()
+        shell: bash
+        run: rm -f "${{ github.workspace }}/my-upload-key.jks"
+
+      - name: Upload Signed Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-apk
+          path: |
+            DASMO_CYBER_CAPTURE_v${{ needs.resolve-version.outputs.version }}.apk
+            DASMO_CYBER_CAPTURE_v${{ needs.resolve-version.outputs.version }}.apk.sha256
+          retention-days: 14
+
+  windows-test-audit-build:
+    name: Windows Test, Audit & Signed MSI
+    needs: resolve-version
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Python test dependencies & Desktop npm packages
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy
+          Push-Location desktop
+          npm ci
+          Pop-Location
+
+      - name: Sync version strings for Desktop build
+        shell: pwsh
+        env:
+          BUILD_VER: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          @'
+          import os, re
+          ver = os.environ["BUILD_VER"]
+          with open("desktop/package.json", "r", encoding="utf-8") as f:
+              pj = f.read()
+          pj = re.sub(r'"version"\s*:\s*"[^"]+"', f'"version": "{ver}"', pj, count=1)
+          with open("desktop/package.json", "w", encoding="utf-8") as f:
+              f.write(pj)
+
+          with open("desktop/src/renderer/index.html", "r", encoding="utf-8") as f:
+              html = f.read()
+          html = re.sub(r'Current: v[0-9]+\.[0-9]+\.[0-9]+', f'Current: v{ver}', html)
+          html = re.sub(r'Latest: v[0-9]+\.[0-9]+\.[0-9]+', f'Latest: v{ver}', html)
+          with open("desktop/src/renderer/index.html", "w", encoding="utf-8") as f:
+              f.write(html)
+
+          with open("desktop/src/renderer/js/app.js", "r", encoding="utf-8") as f:
+              js = f.read()
+          js = re.sub(r'\(v[0-9]+\.[0-9]+\.[0-9]+\)', f'(v{ver})', js)
+          js = re.sub(r"\|\|\s*'[0-9]+\.[0-9]+\.[0-9]+';", f"|| '{ver}';", js)
+          with open("desktop/src/renderer/js/app.js", "w", encoding="utf-8") as f:
+              f.write(js)
+          print(f"Patched Desktop version to {ver}")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Desktop JavaScript Syntax & Production Security Audit
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path "desktop\src","desktop\scripts" -Recurse -Filter "*.js" | ForEach-Object {
+              Write-Host "Checking $($_.FullName)"
+              node --check $_.FullName
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Push-Location desktop
+          npm audit --omit=dev --audit-level=high
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+      - name: Run Python Driver Compilation & Audio/Video Unit Tests
+        shell: pwsh
+        run: |
+          @'
+          import py_compile, sys, numpy as np
+          py_compile.compile(r'desktop\drivers\dasmo_audio_bridge.py', doraise=True)
+          py_compile.compile(r'desktop\drivers\dasmo_virtualcam.py', doraise=True)
+          sys.path.insert(0, r'desktop\drivers')
+          import dasmo_audio_bridge as ab
+          import dasmo_virtualcam as vc
+
+          r = ab.StatefulResampler(48000, 44100, channels=2)
+          t_all = np.arange(480 * 20, dtype=np.float64)
+          sine = (np.sin(2.0 * np.pi * 1000.0 * t_all / 48000.0) * 12000.0).astype(np.int16)
+          sine2 = np.column_stack((sine, sine))
+          outs = [r.process(sine2[i*480:(i+1)*480]) for i in range(20)]
+          joined = np.vstack(outs)[:, 0].astype(np.float64)
+          max_diff = float(np.max(np.abs(np.diff(joined))))
+          assert max_diff < 2100.0, f'Discontinuity spike: {max_diff}'
+
+          rb = ab.AdaptiveAudioRingBuffer(sample_rate=48000, channels=2, prebuffer_ms=30.0, max_cushion_ms=110.0)
+          rb.push(sine2[:480])
+          assert int(np.max(np.abs(rb.read_int16(480)))) == 0
+          rb.push(sine2[480:1920])
+          assert int(np.max(np.abs(rb.read_int16(480)))) > 1000
+          rb.push(sine2[:7000])
+          assert rb.read_int16(480).shape == (480, 2) and rb.trim_count >= 1
+          for _ in range(10):
+              rb.read_int16(480)
+          assert rb.underrun_count >= 1
+
+          j1 = b'\xff\xd8AAA\xff\xd9'
+          j2 = b'\xff\xd8BBB\xff\xd9'
+          j_part = b'\xff\xd8PART'
+          latest, rem = vc.extract_latest_jpeg_from_buffer(bytearray(j1 + j2 + j_part))
+          assert latest == j2 and rem == j_part
+          print(f'PYTHON_TESTS_OK max_sine_diff={max_diff:.1f}')
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build & Authenticode-Sign Windows MSI Installer
+        shell: pwsh
+        env:
+          BUILD_VER: ${{ needs.resolve-version.outputs.version }}
+          IS_RELEASE: ${{ needs.resolve-version.outputs.is_release }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item -Recurse -Force "desktop\drivers\__pycache__" -ErrorAction SilentlyContinue
+
+          # Clear electron-builder built-in CSC vars so it does not download winCodeSign-2.6.0.7z or re-sign third-party VBCABLE binaries;
+          # our afterPack + post-build script signs only DASMO CYBER CAPTURE.exe and the final MSI cleanly with Windows SDK signtool.
+          Remove-Item Env:CSC_LINK -ErrorAction SilentlyContinue
+          Remove-Item Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
+
+          $pfxPath = Join-Path (Get-Location) "desktop\dasmo-codesign.pfx"
+          if (-not [string]::IsNullOrWhiteSpace($env:WIN_CSC_LINK) -and -not [string]::IsNullOrWhiteSpace($env:WIN_CSC_KEY_PASSWORD)) {
+              $pfxBytes = [Convert]::FromBase64String($env:WIN_CSC_LINK.Trim())
+              [IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
+              $env:DASMO_PFX_PATH = $pfxPath
+              $env:DASMO_PFX_PASSWORD = $env:WIN_CSC_KEY_PASSWORD
+          } elseif ($env:IS_RELEASE -eq 'true') {
+              throw "Missing WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD repository secrets for signed Windows release."
+          }
+
+          Push-Location desktop
+          npm run dist:msi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+          $builtMsi = "desktop\dist-msi\DASMO CYBER CAPTURE $($env:BUILD_VER).msi"
+          if (-not (Test-Path $builtMsi)) {
+              $found = Get-ChildItem "desktop\dist-msi" -Filter "*.msi" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+              if (-not $found) { throw "No built .msi found in desktop\dist-msi" }
+              $builtMsi = $found.FullName
+          }
+
+          if ($env:DASMO_PFX_PATH) {
+              node desktop\scripts\sign-windows.js $builtMsi
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $sig = Get-AuthenticodeSignature $builtMsi
+              Write-Host "MSI Signature Status: $($sig.Status) | Subject: $($sig.SignerCertificate.Subject)"
+              if (-not $sig.SignerCertificate -or $sig.Status -eq 'NotSigned' -or $sig.Status -eq 'HashMismatch') {
+                  throw "MSI digital signature verification failed: $($sig.Status)"
+              }
+          }
+
+          $outMsi = "DASMO_CYBER_CAPTURE_v$($env:BUILD_VER).msi"
+          Copy-Item $builtMsi $outMsi -Force
+          $hash = (Get-FileHash $outMsi -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $outMsi" | Set-Content "$outMsi.sha256" -Encoding Ascii
+          Get-Content "$outMsi.sha256"
+
+      - name: Clean temporary Windows signing certificate
+        if: always()
+        shell: pwsh
+        run: Remove-Item "desktop\dasmo-codesign.pfx" -Force -ErrorAction SilentlyContinue
+
+      - name: Upload Signed Windows MSI Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-msi
+          path: |
+            DASMO_CYBER_CAPTURE_v${{ needs.resolve-version.outputs.version }}.msi
+            DASMO_CYBER_CAPTURE_v${{ needs.resolve-version.outputs.version }}.msi.sha256
+          retention-days: 14
+
+  publish-release:
+    name: Verify & Publish Signed GitHub Release
+    needs: [resolve-version, android-test-audit-build, windows-test-audit-build]
+    if: needs.resolve-version.outputs.is_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact tested commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download signed Android & Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify release assets & assemble SHA256SUMS.txt
+        shell: bash
+        env:
+          BUILD_VER: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          APK="release-assets/DASMO_CYBER_CAPTURE_v${BUILD_VER}.apk"
+          MSI="release-assets/DASMO_CYBER_CAPTURE_v${BUILD_VER}.msi"
+          if [ ! -s "$APK" ] || [ ! -s "$MSI" ]; then
+            echo "ERROR: Missing signed release asset(s)"
+            ls -la release-assets
+            exit 1
+          fi
+          cat release-assets/*.sha256 > release-assets/SHA256SUMS.txt
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Create Tag & Publish Signed GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_VER: ${{ needs.resolve-version.outputs.version }}
+          BUILD_CODE: ${{ needs.resolve-version.outputs.version_code }}
+          AUTO_BUMPED: ${{ needs.resolve-version.outputs.auto_bumped }}
+        run: |
+          TAG="v${BUILD_VER}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$TAG" "${{ github.sha }}"
+          git push origin "refs/tags/${TAG}" --force
+
+          python3 - << 'PY'
+          import os, subprocess
+          tag = f"v{os.environ['BUILD_VER']}"
+          code = os.environ["BUILD_CODE"]
+          commit_sha = "${{ github.sha }}"
+          short_sha = commit_sha[:7]
+          with open("release-assets/SHA256SUMS.txt", "r", encoding="utf-8") as f:
+              sums = f.read().strip()
+
+          commit_msg = subprocess.check_output(
+              ["git", "log", "-1", "--pretty=%s", commit_sha], text=True
+          ).strip()
+
+          notes = (
+              f"Automated verified & signed release **{tag}** "
+              f"(commit `{short_sha}`, Android versionCode `{code}`).\n\n"
+              f"**Included Change:** {commit_msg}\n\n"
+              "### CI/CD Test, Audit & Signing Gate\n"
+              "- Android unit tests, Robolectric suite & `lintDebug` audit passed\n"
+              "- Android Release APK signed with `upload` keystore & verified via `apksigner`\n"
+              "- Desktop JS syntax, `npm audit --omit=dev --audit-level=high`, and Python driver tests passed\n"
+              "- Windows `DASMO CYBER CAPTURE.exe` and `.msi` Authenticode SHA-256 signed\n\n"
+              "### SHA-256 Checksums\n"
+              "```text\n"
+              f"{sums}\n"
+              "```\n"
+          )
+          with open("release-assets/RELEASE_NOTES.md", "w", encoding="utf-8") as f:
+              f.write(notes)
+          PY
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "release-assets/DASMO_CYBER_CAPTURE_v${BUILD_VER}.apk" \
+              "release-assets/DASMO_CYBER_CAPTURE_v${BUILD_VER}.msi" \
+              "release-assets/SHA256SUMS.txt" \
+              --clobber
+            gh release edit "$TAG" --notes-file release-assets/RELEASE_NOTES.md
+          else
+            gh release create "$TAG" \
+              "release-assets/DASMO_CYBER_CAPTURE_v${BUILD_VER}.apk" \
+              "release-assets/DASMO_CYBER_CAPTURE_v${BUILD_VER}.msi" \
+              "release-assets/SHA256SUMS.txt" \
+              --target "${{ github.sha }}" \
+              --title "DASMO CYBER CAPTURE ${TAG}" \
+              --notes-file release-assets/RELEASE_NOTES.md
+          fi

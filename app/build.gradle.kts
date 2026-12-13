@@ -26,16 +26,25 @@ android {
   signingConfigs {
     create("release") {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      val ksFile = file(keystorePath)
+      val storePw = System.getenv("STORE_PASSWORD")
+      val keyPw = System.getenv("KEY_PASSWORD")
+      val alias = System.getenv("KEY_ALIAS") ?: "upload"
+      if (ksFile.exists() && !storePw.isNullOrEmpty() && !keyPw.isNullOrEmpty()) {
+        storeFile = ksFile
+        storePassword = storePw
+        keyAlias = alias
+        keyPassword = keyPw
+      }
     }
     create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
+      val localDebug = file("${rootDir}/debug.keystore")
+      if (localDebug.exists()) {
+        storeFile = localDebug
+        storePassword = "android"
+        keyAlias = "androiddebugkey"
+        keyPassword = "android"
+      }
     }
   }
 
@@ -44,9 +53,17 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("release")
+      val relCfg = signingConfigs.getByName("release")
+      if (relCfg.storeFile != null) {
+        signingConfig = relCfg
+      }
     }
-    debug { signingConfig = signingConfigs.getByName("debugConfig") }
+    debug {
+      val dbgCfg = signingConfigs.getByName("debugConfig")
+      if (dbgCfg.storeFile != null) {
+        signingConfig = dbgCfg
+      }
+    }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11

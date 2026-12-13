@@ -19,6 +19,7 @@ extraResources:
   - from: "drivers"
     to: "drivers"
 
+afterPack: scripts/after-pack.js
 msiProjectCreated: scripts/msi-hook.js
 
 win:
