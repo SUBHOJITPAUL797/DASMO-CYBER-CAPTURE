@@ -13,6 +13,15 @@ on:
         description: "Optional version override (e.g. 1.7.8). Leave blank to auto-increment patch when pushing code changes."
         required: false
         default: ""
+      target:
+        description: "Target platform(s) to build and release"
+        type: choice
+        required: false
+        default: "auto-or-both"
+        options:
+          - auto-or-both
+          - android
+          - windows
 
 permissions:
   contents: write
@@ -31,11 +40,106 @@ jobs:
       version_code: ${{ steps.calc.outputs.version_code }}
       is_release: ${{ steps.calc.outputs.is_release }}
       auto_bumped: ${{ steps.calc.outputs.auto_bumped }}
+      build_android: ${{ steps.changes.outputs.build_android }}
+      build_windows: ${{ steps.changes.outputs.build_windows }}
     steps:
       - name: Checkout repository with tags
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Detect changed files for selective platform builds
+        id: changes
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_INPUT: ${{ github.event.inputs.target }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          CURRENT_SHA: ${{ github.sha }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          python3 - << 'PY'
+          import fnmatch, os, subprocess
+
+          event_name = os.environ.get("EVENT_NAME", "")
+          target_input = (os.environ.get("TARGET_INPUT") or "auto-or-both").strip()
+          before = (os.environ.get("EVENT_BEFORE") or "").strip()
+          sha = (os.environ.get("CURRENT_SHA") or "HEAD").strip()
+          base_ref = (os.environ.get("BASE_REF") or "").strip()
+
+          build_android = False
+          build_windows = False
+
+          if event_name == "workflow_dispatch":
+              if target_input == "android":
+                  build_android, build_windows = True, False
+              elif target_input == "windows":
+                  build_android, build_windows = False, True
+              else:
+                  build_android, build_windows = True, True
+              print(f"workflow_dispatch target={target_input} -> build_android={build_android}, build_windows={build_windows}")
+          else:
+              changed = None
+              if event_name == "pull_request" and base_ref:
+                  try:
+                      subprocess.run(["git", "fetch", "origin", base_ref], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                      diff_out = subprocess.check_output(["git", "diff", "--name-only", f"origin/{base_ref}...HEAD"], text=True)
+                      changed = [line.strip() for line in diff_out.splitlines() if line.strip()]
+                  except Exception:
+                      changed = None
+
+              if changed is None and before and before != "0" * 40:
+                  check = subprocess.run(["git", "cat-file", "-e", f"{before}^{{commit}}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                  if check.returncode == 0:
+                      try:
+                          diff_out = subprocess.check_output(["git", "diff", "--name-only", before, sha], text=True)
+                          changed = [line.strip() for line in diff_out.splitlines() if line.strip()]
+                      except Exception:
+                          changed = None
+
+              if changed is None:
+                  parent_check = subprocess.run(["git", "rev-parse", "--verify", "HEAD~1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                  if parent_check.returncode == 0:
+                      try:
+                          diff_out = subprocess.check_output(["git", "diff", "--name-only", "HEAD~1..HEAD"], text=True)
+                          changed = [line.strip() for line in diff_out.splitlines() if line.strip()]
+                      except Exception:
+                          changed = None
+
+              if changed is None:
+                  build_android, build_windows = True, True
+                  print("Diff history unavailable -> defaulting to build_android=true, build_windows=true")
+              else:
+                  android_exact = {"build.gradle.kts", "settings.gradle.kts", "gradle.properties", "gradlew", "gradlew.bat"}
+                  only_workflows = False
+                  has_workflow_change = False
+
+                  for p in changed:
+                      p_norm = p.replace("\\", "/")
+                      if p_norm.startswith("app/") or p_norm.startswith("gradle/") or p_norm in android_exact:
+                          build_android = True
+                      if (
+                          p_norm.startswith("desktop/")
+                          or fnmatch.fnmatch(p_norm, "setup_dasmo_*")
+                          or fnmatch.fnmatch(os.path.basename(p_norm), "setup_dasmo_*")
+                          or p_norm == "NAME_DEVICES_AS_DASMO.bat"
+                      ):
+                          build_windows = True
+                      if p_norm.startswith(".github/workflows/"):
+                          has_workflow_change = True
+
+                  if has_workflow_change and not build_android and not build_windows:
+                      only_workflows = True
+                      build_android = True
+                      build_windows = True
+
+                  print(f"Changed files ({len(changed)}): {changed}")
+                  print(f"only_workflows={only_workflows} -> build_android={build_android}, build_windows={build_windows}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"build_android={'true' if build_android else 'false'}\n")
+              out.write(f"build_windows={'true' if build_windows else 'false'}\n")
+          PY
 
       - name: Compute release version & monotonically increasing versionCode
         id: calc
@@ -108,10 +212,38 @@ jobs:
   android-test-audit-build:
     name: Android Test, Audit & Signed APK
     needs: resolve-version
+    if: needs.resolve-version.outputs.build_android == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Verify or restore Firebase app/google-services.json
+        shell: bash
+        env:
+          IS_RELEASE: ${{ needs.resolve-version.outputs.is_release }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -s "app/google-services.json" ]; then
+            if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 --decode > app/google-services.json
+              echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
+            elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+              echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret."
+            fi
+          fi
+          if [ ! -s "app/google-services.json" ]; then
+            if [ "$IS_RELEASE" = "true" ]; then
+              echo "ERROR: app/google-services.json is missing or empty! Commit it or set GOOGLE_SERVICES_JSON_BASE64 / GOOGLE_SERVICES_JSON secret before releasing."
+              exit 1
+            else
+              echo "WARNING: app/google-services.json missing on non-release check."
+            fi
+          else
+            echo "Verified app/google-services.json ($(wc -c < app/google-services.json) bytes)"
+          fi
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -202,6 +334,15 @@ jobs:
               "$APKSIGNER" verify --verbose --print-certs "$RAW_APK"
             fi
 
+            AAPT2="$(find "${ANDROID_HOME}/build-tools" -name aapt2 | sort -V | tail -n 1)"
+            if [ -n "$AAPT2" ]; then
+              if ! "$AAPT2" dump resources "$RAW_APK" | grep -q "google_app_id"; then
+                echo "ERROR: Built APK is missing Firebase google_app_id resource!"
+                exit 1
+              fi
+              echo "Verified compiled APK contains Firebase google_app_id resource."
+            fi
+
             OUT_APK="DASMO_CYBER_CAPTURE_v${BUILD_VER}.apk"
             cp "$RAW_APK" "$OUT_APK"
             sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
@@ -233,6 +374,7 @@ jobs:
   windows-test-audit-build:
     name: Windows Test, Audit & Signed MSI
     needs: resolve-version
+    if: needs.resolve-version.outputs.build_windows == 'true'
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -414,7 +556,13 @@ jobs:
   publish-release:
     name: Verify & Publish Signed GitHub Release
     needs: [resolve-version, android-test-audit-build, windows-test-audit-build]
-    if: needs.resolve-version.outputs.is_release == 'true'
+    if: |
+      always() &&
+      needs.resolve-version.result == 'success' &&
+      needs.resolve-version.outputs.is_release == 'true' &&
+      (needs.resolve-version.outputs.build_android == 'true' || needs.resolve-version.outputs.build_windows == 'true') &&
+      (needs.resolve-version.outputs.build_android != 'true' || needs.android-test-audit-build.result == 'success') &&
+      (needs.resolve-version.outputs.build_windows != 'true' || needs.windows-test-audit-build.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout exact tested commit
@@ -422,21 +570,36 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download signed Android & Windows artifacts
+      - name: Download signed Android APK artifact
+        if: needs.resolve-version.outputs.build_android == 'true'
         uses: actions/download-artifact@v4
         with:
+          name: android-release-apk
           path: release-assets
-          merge-multiple: true
+
+      - name: Download signed Windows MSI artifact
+        if: needs.resolve-version.outputs.build_windows == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release-msi
+          path: release-assets
 
       - name: Verify release assets & assemble SHA256SUMS.txt
         shell: bash
         env:
           BUILD_VER: ${{ needs.resolve-version.outputs.version }}
+          BUILD_ANDROID: ${{ needs.resolve-version.outputs.build_android }}
+          BUILD_WINDOWS: ${{ needs.resolve-version.outputs.build_windows }}
         run: |
           APK="release-assets/DASMO_CYBER_CAPTURE_v${BUILD_VER}.apk"
           MSI="release-assets/DASMO_CYBER_CAPTURE_v${BUILD_VER}.msi"
-          if [ ! -s "$APK" ] || [ ! -s "$MSI" ]; then
-            echo "ERROR: Missing signed release asset(s)"
+          if [ "$BUILD_ANDROID" = "true" ] && [ ! -s "$APK" ]; then
+            echo "ERROR: Missing expected Android release asset: $APK"
+            ls -la release-assets
+            exit 1
+          fi
+          if [ "$BUILD_WINDOWS" = "true" ] && [ ! -s "$MSI" ]; then
+            echo "ERROR: Missing expected Windows release asset: $MSI"
             ls -la release-assets
             exit 1
           fi
@@ -450,6 +613,8 @@ jobs:
           BUILD_VER: ${{ needs.resolve-version.outputs.version }}
           BUILD_CODE: ${{ needs.resolve-version.outputs.version_code }}
           AUTO_BUMPED: ${{ needs.resolve-version.outputs.auto_bumped }}
+          BUILD_ANDROID: ${{ needs.resolve-version.outputs.build_android }}
+          BUILD_WINDOWS: ${{ needs.resolve-version.outputs.build_windows }}
         run: |
           TAG="v${BUILD_VER}"
           git config user.name "github-actions[bot]"
@@ -461,6 +626,8 @@ jobs:
           import os, subprocess
           tag = f"v{os.environ['BUILD_VER']}"
           code = os.environ["BUILD_CODE"]
+          build_android = os.environ.get("BUILD_ANDROID") == "true"
+          build_windows = os.environ.get("BUILD_WINDOWS") == "true"
           commit_sha = "${{ github.sha }}"
           short_sha = commit_sha[:7]
           with open("release-assets/SHA256SUMS.txt", "r", encoding="utf-8") as f:
@@ -470,15 +637,32 @@ jobs:
               ["git", "log", "-1", "--pretty=%s", commit_sha], text=True
           ).strip()
 
+          platforms = []
+          if build_android:
+              platforms.append(f"Android APK (`versionCode {code}`)")
+          if build_windows:
+              platforms.append("Windows MSI")
+          platform_summary = " + ".join(platforms)
+
+          checks = []
+          if build_android:
+              checks.extend([
+                  "- Android unit tests, Robolectric suite & `lintDebug` audit passed",
+                  "- Firebase `app/google-services.json` verified prior to release compilation",
+                  "- Android Release APK signed with `upload` keystore & verified via `apksigner`",
+              ])
+          if build_windows:
+              checks.extend([
+                  "- Desktop JS syntax, `npm audit --omit=dev --audit-level=high`, and Python driver tests passed",
+                  "- Windows `DASMO CYBER CAPTURE.exe` and `.msi` Authenticode SHA-256 signed",
+              ])
+          checks_block = "\n".join(checks)
+
           notes = (
-              f"Automated verified & signed release **{tag}** "
-              f"(commit `{short_sha}`, Android versionCode `{code}`).\n\n"
+              f"Automated verified & signed release **{tag}** ({platform_summary}, commit `{short_sha}`).\n\n"
               f"**Included Change:** {commit_msg}\n\n"
               "### CI/CD Test, Audit & Signing Gate\n"
-              "- Android unit tests, Robolectric suite & `lintDebug` audit passed\n"
-              "- Android Release APK signed with `upload` keystore & verified via `apksigner`\n"
-              "- Desktop JS syntax, `npm audit --omit=dev --audit-level=high`, and Python driver tests passed\n"
-              "- Windows `DASMO CYBER CAPTURE.exe` and `.msi` Authenticode SHA-256 signed\n\n"
+              f"{checks_block}\n\n"
               "### SHA-256 Checksums\n"
               "```text\n"
               f"{sums}\n"
@@ -488,18 +672,19 @@ jobs:
               f.write(notes)
           PY
 
+          ASSETS=("release-assets/SHA256SUMS.txt")
+          if [ "$BUILD_ANDROID" = "true" ]; then
+            ASSETS+=("release-assets/DASMO_CYBER_CAPTURE_v${BUILD_VER}.apk")
+          fi
+          if [ "$BUILD_WINDOWS" = "true" ]; then
+            ASSETS+=("release-assets/DASMO_CYBER_CAPTURE_v${BUILD_VER}.msi")
+          fi
+
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              "release-assets/DASMO_CYBER_CAPTURE_v${BUILD_VER}.apk" \
-              "release-assets/DASMO_CYBER_CAPTURE_v${BUILD_VER}.msi" \
-              "release-assets/SHA256SUMS.txt" \
-              --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
             gh release edit "$TAG" --notes-file release-assets/RELEASE_NOTES.md
           else
-            gh release create "$TAG" \
-              "release-assets/DASMO_CYBER_CAPTURE_v${BUILD_VER}.apk" \
-              "release-assets/DASMO_CYBER_CAPTURE_v${BUILD_VER}.msi" \
-              "release-assets/SHA256SUMS.txt" \
+            gh release create "$TAG" "${ASSETS[@]}" \
               --target "${{ github.sha }}" \
               --title "DASMO CYBER CAPTURE ${TAG}" \
               --notes-file release-assets/RELEASE_NOTES.md
