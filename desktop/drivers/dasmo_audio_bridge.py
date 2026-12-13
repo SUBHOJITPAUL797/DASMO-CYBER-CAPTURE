@@ -35,11 +35,6 @@ try:
 except ImportError:
     pass
 
-if not HAS_PYAUDIO_WPATCH and not HAS_SOUNDDEVICE:
-    print("[ERROR] Neither PyAudioWPatch nor sounddevice is installed.", flush=True)
-    print("[*] Please run: pip install PyAudioWPatch sounddevice numpy", flush=True)
-    sys.exit(1)
-
 # Single shared PyAudio instance for the process
 GLOBAL_PA = pyaudio.PyAudio() if HAS_PYAUDIO_WPATCH else None
 
@@ -1023,6 +1018,11 @@ class PhoneMicToPcReceiver:
 
 
 def main():
+    if not HAS_PYAUDIO_WPATCH and not HAS_SOUNDDEVICE:
+        print("[ERROR] Neither PyAudioWPatch nor sounddevice is installed.", flush=True)
+        print("[*] Please run: pip install PyAudioWPatch sounddevice numpy", flush=True)
+        sys.exit(1)
+
     enable_realtime_windows_audio_timing()
     print("==========================================================", flush=True)
     print("  [AUDIO] DASMO CYBER CAPTURE // WEBSOCKET AUDIO ENGINE   ", flush=True)

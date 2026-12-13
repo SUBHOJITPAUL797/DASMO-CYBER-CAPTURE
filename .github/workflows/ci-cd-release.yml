@@ -155,10 +155,15 @@ jobs:
       - name: Run Android Unit Tests & Robolectric Suite
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest --no-daemon
+          for attempt in 1 2 3; do
+            ./gradlew testDebugUnitTest --no-daemon --max-workers=2 --no-configuration-cache && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            echo "Transient Gradle download notice (attempt $attempt/3), retrying in 15s..."
+            sleep 15
+          done
 
       - name: Run Android Static Lint Audit
-        run: ./gradlew lintDebug --no-daemon
+        run: ./gradlew lintDebug --no-daemon --max-workers=2 --no-configuration-cache
 
       - name: Upload Android Test & Lint Reports
         if: always()
@@ -184,7 +189,7 @@ jobs:
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "${{ github.workspace }}/my-upload-key.jks"
             export KEYSTORE_PATH="${{ github.workspace }}/my-upload-key.jks"
-            ./gradlew assembleRelease --no-daemon
+            ./gradlew assembleRelease --no-daemon --max-workers=2 --no-configuration-cache
 
             RAW_APK="app/build/outputs/apk/release/app-release.apk"
             if [ ! -f "$RAW_APK" ]; then
@@ -249,7 +254,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          pip install numpy
+          pip install numpy PyAudioWPatch sounddevice
           Push-Location desktop
           npm ci
           Pop-Location
