@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.model.UserAccount
+import com.google.firebase.FirebaseApp
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
@@ -34,7 +35,20 @@ class CyberAuthViewModel : ViewModel() {
         private const val WIDEVINE_PREFIX = "wv_"
     }
 
-    private val db = FirebaseFirestore.getInstance()
+    private fun getFirestoreOrNull(context: Context? = null): FirebaseFirestore? {
+        return try {
+            if (context != null && FirebaseApp.getApps(context).isEmpty()) {
+                FirebaseApp.initializeApp(context)
+            }
+            if (context != null && FirebaseApp.getApps(context).isEmpty()) {
+                null
+            } else {
+                FirebaseFirestore.getInstance()
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     private val _authState = MutableStateFlow<CyberAuthState>(CyberAuthState.Loading)
     val authState: StateFlow<CyberAuthState> = _authState.asStateFlow()
@@ -71,17 +85,15 @@ class CyberAuthViewModel : ViewModel() {
                 return null
             }
             mediaDrm = MediaDrm(WIDEVINE_UUID)
-            val widevineBytes = mediaDrm.getPropertyByteArray(MediaDrm.PROPERTY_DEVICE_UNIQUE_ID)
-            if (widevineBytes.isNotEmpty()) {
+            val widevineBytes: ByteArray? = mediaDrm.getPropertyByteArray(MediaDrm.PROPERTY_DEVICE_UNIQUE_ID)
+            if (widevineBytes != null && widevineBytes.isNotEmpty()) {
                 val digest = MessageDigest.getInstance("SHA-256").digest(widevineBytes)
                 val hex = digest.joinToString("") { "%02x".format(it) }
                 "$WIDEVINE_PREFIX$hex"
             } else {
                 null
             }
-        } catch (_: Exception) {
-            null
-        } catch (_: UnsatisfiedLinkError) {
+        } catch (_: Throwable) {
             null
         } finally {
             try {
@@ -91,8 +103,7 @@ class CyberAuthViewModel : ViewModel() {
                     @Suppress("DEPRECATION")
                     mediaDrm?.release()
                 }
-            } catch (_: Exception) {
-            } catch (_: UnsatisfiedLinkError) {
+            } catch (_: Throwable) {
             }
         }
     }
@@ -131,20 +142,31 @@ class CyberAuthViewModel : ViewModel() {
         }
 
         _authState.value = CyberAuthState.Loading
-        val deviceId = getDeviceId(context)
+        val appContext = context.applicationContext
         val deviceModel = getDeviceModel()
         val isSuperAdmin = (email == SUPER_ADMIN_EMAIL)
         val sessionToken = existingSessionToken ?: UUID.randomUUID().toString()
 
         // Save locally
-        getPrefs(context).edit()
+        getPrefs(appContext).edit()
             .putString(KEY_EMAIL, email)
             .putString(KEY_SESSION, sessionToken)
             .apply()
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val docRef = db.collection(COLLECTION_NAME).document(email)
+                val firestore = getFirestoreOrNull(appContext)
+                if (firestore == null) {
+                    withContext(Dispatchers.Main) {
+                        val msg = "Firebase config missing in this APK build (app/google-services.json)."
+                        _statusMessage.value = msg
+                        _authState.value = CyberAuthState.Error(msg)
+                    }
+                    return@launch
+                }
+
+                val deviceId = getDeviceId(appContext)
+                val docRef = firestore.collection(COLLECTION_NAME).document(email)
                 val snapshot = docRef.get().await()
 
                 if (snapshot != null && snapshot.exists()) {
@@ -291,7 +313,8 @@ class CyberAuthViewModel : ViewModel() {
 
     private fun startUserDocListener(email: String, currentDeviceId: String) {
         userDocListener?.remove()
-        val docRef = db.collection(COLLECTION_NAME).document(email)
+        val firestore = getFirestoreOrNull() ?: return
+        val docRef = firestore.collection(COLLECTION_NAME).document(email)
 
         userDocListener = docRef.addSnapshotListener { snapshot, error ->
             if (error != null) {
@@ -366,7 +389,8 @@ class CyberAuthViewModel : ViewModel() {
 
     private fun startAllUsersListener() {
         allUsersListener?.remove()
-        allUsersListener = db.collection(COLLECTION_NAME).addSnapshotListener { snapshot, error ->
+        val firestore = getFirestoreOrNull() ?: return
+        allUsersListener = firestore.collection(COLLECTION_NAME).addSnapshotListener { snapshot, error ->
             if (error != null) return@addSnapshotListener
             if (snapshot != null) {
                 val list = mutableListOf<UserAccount>()
@@ -404,7 +428,8 @@ class CyberAuthViewModel : ViewModel() {
     fun approveUser(targetEmail: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                db.collection(COLLECTION_NAME).document(targetEmail.trim().lowercase()).update(
+                val firestore = getFirestoreOrNull() ?: throw IllegalStateException("Firebase not initialized")
+                firestore.collection(COLLECTION_NAME).document(targetEmail.trim().lowercase()).update(
                     mapOf(
                         "isApproved" to true,
                         "status" to "approved"
@@ -424,7 +449,8 @@ class CyberAuthViewModel : ViewModel() {
     fun revokeUser(targetEmail: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                db.collection(COLLECTION_NAME).document(targetEmail.trim().lowercase()).update(
+                val firestore = getFirestoreOrNull() ?: throw IllegalStateException("Firebase not initialized")
+                firestore.collection(COLLECTION_NAME).document(targetEmail.trim().lowercase()).update(
                     mapOf(
                         "isApproved" to false,
                         "status" to "pending"
@@ -444,7 +470,8 @@ class CyberAuthViewModel : ViewModel() {
     fun unbindDevice(targetEmail: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                db.collection(COLLECTION_NAME).document(targetEmail.trim().lowercase()).update(
+                val firestore = getFirestoreOrNull() ?: throw IllegalStateException("Firebase not initialized")
+                firestore.collection(COLLECTION_NAME).document(targetEmail.trim().lowercase()).update(
                     mapOf(
                         "deviceId" to "",
                         "deviceModel" to ""
@@ -464,7 +491,8 @@ class CyberAuthViewModel : ViewModel() {
     fun setLifetimeLicense(targetEmail: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                db.collection(COLLECTION_NAME).document(targetEmail.trim().lowercase()).update(
+                val firestore = getFirestoreOrNull() ?: throw IllegalStateException("Firebase not initialized")
+                firestore.collection(COLLECTION_NAME).document(targetEmail.trim().lowercase()).update(
                     mapOf(
                         "isApproved" to true,
                         "status" to "approved",

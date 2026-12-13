@@ -1,7 +1,7 @@
 const https = require('https');
 
 const GITHUB_REPO = 'SUBHOJITPAUL797/DASMO-CYBER-CAPTURE';
-const GITHUB_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+const GITHUB_RELEASES_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=15`;
 
 function checkForDesktopUpdates(currentVersion = '1.7.6') {
     return new Promise((resolve) => {
@@ -13,7 +13,7 @@ function checkForDesktopUpdates(currentVersion = '1.7.6') {
             timeout: 6000
         };
 
-        const req = https.get(GITHUB_API_URL, options, (res) => {
+        const req = https.get(GITHUB_RELEASES_URL, options, (res) => {
             if (res.statusCode !== 200) {
                 return resolve({
                     isUpdateAvailable: false,
@@ -26,18 +26,22 @@ function checkForDesktopUpdates(currentVersion = '1.7.6') {
             res.on('data', chunk => rawData += chunk);
             res.on('end', () => {
                 try {
-                    const json = JSON.parse(rawData);
-                    const tagName = (json.tag_name || '').replace(/^v/, '').trim();
-                    const title = json.name || 'New DASMO Cyber Capture Release';
-                    const notes = json.body || 'Performance improvements and bug fixes.';
-                    const releaseUrl = json.html_url || `https://github.com/${GITHUB_REPO}/releases`;
+                    const releases = JSON.parse(rawData);
+                    if (!Array.isArray(releases)) {
+                        return resolve({
+                            isUpdateAvailable: false,
+                            currentVersion,
+                            latestVersion: currentVersion
+                        });
+                    }
 
-                    let msiUrl = '';
-                    let exeUrl = '';
-                    let apkUrl = '';
+                    for (const rel of releases) {
+                        const assets = Array.isArray(rel.assets) ? rel.assets : [];
+                        let msiUrl = '';
+                        let exeUrl = '';
+                        let apkUrl = '';
 
-                    if (Array.isArray(json.assets)) {
-                        for (const asset of json.assets) {
+                        for (const asset of assets) {
                             const name = (asset.name || '').toLowerCase();
                             if (name.endsWith('.msi')) {
                                 msiUrl = asset.browser_download_url;
@@ -47,20 +51,35 @@ function checkForDesktopUpdates(currentVersion = '1.7.6') {
                                 apkUrl = asset.browser_download_url;
                             }
                         }
+
+                        // Skip Android-only releases that contain no Windows installer
+                        if (!msiUrl && !exeUrl) {
+                            continue;
+                        }
+
+                        const tagName = (rel.tag_name || '').replace(/^v/, '').trim();
+                        const title = rel.name || 'New DASMO Cyber Capture Release';
+                        const notes = rel.body || 'Performance improvements and bug fixes.';
+                        const releaseUrl = rel.html_url || `https://github.com/${GITHUB_REPO}/releases`;
+                        const isUpdateAvailable = isNewerVersion(tagName, currentVersion);
+
+                        return resolve({
+                            isUpdateAvailable,
+                            currentVersion,
+                            latestVersion: tagName,
+                            releaseTitle: title,
+                            releaseNotes: notes,
+                            msiUrl: msiUrl || releaseUrl,
+                            exeUrl: exeUrl || releaseUrl,
+                            apkUrl: apkUrl || releaseUrl,
+                            releaseUrl
+                        });
                     }
 
-                    const isUpdateAvailable = isNewerVersion(tagName, currentVersion);
-
                     resolve({
-                        isUpdateAvailable,
+                        isUpdateAvailable: false,
                         currentVersion,
-                        latestVersion: tagName,
-                        releaseTitle: title,
-                        releaseNotes: notes,
-                        msiUrl: msiUrl || releaseUrl,
-                        exeUrl: exeUrl || releaseUrl,
-                        apkUrl: apkUrl || releaseUrl,
-                        releaseUrl
+                        latestVersion: currentVersion
                     });
                 } catch (e) {
                     resolve({
