@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class CyberStreamServer(
     private val port: Int = 8080,
@@ -56,6 +57,8 @@ class CyberStreamServer(
     private val activeSpeakerClientIps = ConcurrentHashMap<OutputStream, String>()
     private val telemetryClients = ConcurrentHashMap<String, Long>()
     private val isSpeakerFeedActive = AtomicBoolean(false)
+    private val currentSpeakerSocket = AtomicReference<Socket?>(null)
+    private val activeSpeakerEpoch = AtomicLong(0)
     private val lastTelemetryRequestTime = AtomicLong(0)
 
     private val _connectedClientsFlow = MutableStateFlow(0)
@@ -249,6 +252,7 @@ class CyberStreamServer(
 
                         // Channel B: Phone Mic WebSocket (Phone Mic -> PC Virtual Mic)
                         uri.startsWith("/ws/mic") || uri.startsWith("/ws/audio") -> {
+                            socket.soTimeout = 0 // Prevent 15s idle read timeout disconnecting active mic streams
                             socket.sendBufferSize = 32768
                             try { socket.trafficClass = 0xB8 } catch (_: Exception) {} // Wi-Fi WMM AC_VO Voice priority
                             val wsOut = QueuedAudioOutputStream(WebSocketBinaryOutputStream(outputStream))
@@ -276,23 +280,36 @@ class CyberStreamServer(
 
                         // Channel C: Speaker WebSocket (PC Audio -> Phone Loudspeaker)
                         uri.startsWith("/ws/speaker") -> {
+                            socket.soTimeout = 0 // Prevent 15s silent gap timeout dropping PC -> Phone speaker stream
                             socket.tcpNoDelay = true
                             socket.receiveBufferSize = 32768
                             try { socket.trafficClass = 0xB8 } catch (_: Exception) {}
+                            val reqChannels = extractQueryParam(uri, "channels")?.toIntOrNull() ?: 2
+                            val sessionEpoch = activeSpeakerEpoch.incrementAndGet()
+                            val prevSpeakerSock = currentSpeakerSocket.getAndSet(socket)
+                            if (prevSpeakerSock != null && prevSpeakerSock !== socket) {
+                                try { prevSpeakerSock.close() } catch (_: Exception) {}
+                            }
                             if (normalizedIp != null) activeSpeakerClientIps[outputStream] = normalizedIp
                             isSpeakerFeedActive.set(activeSpeakerClientIps.isNotEmpty())
                             updateClientCount()
-                            Log.i("CyberStreamServer", "[WS SPEAKER] PC speaker stream connected from ${normalizedIp ?: socket.inetAddress?.hostAddress}")
+                            Log.i("CyberStreamServer", "[WS SPEAKER] PC speaker stream connected (${reqChannels}ch, epoch=$sessionEpoch) from ${normalizedIp ?: socket.inetAddress?.hostAddress}")
 
                             try {
-                                while (socket.isConnected && !socket.isClosed && isRunning.get()) {
+                                while (socket.isConnected && !socket.isClosed && isRunning.get() && activeSpeakerEpoch.get() == sessionEpoch) {
                                     val pcmPayload = readWsFrame(inputStream) ?: break
-                                    if (pcmPayload.isNotEmpty()) {
-                                        onSpeakerPcmReceived(pcmPayload, 0, pcmPayload.size)
+                                    if (pcmPayload.isNotEmpty() && activeSpeakerEpoch.get() == sessionEpoch) {
+                                        if (reqChannels == 1) {
+                                            val stereo = convertMonoToStereoPcm(pcmPayload, pcmPayload.size)
+                                            onSpeakerPcmReceived(stereo, 0, stereo.size)
+                                        } else {
+                                            onSpeakerPcmReceived(pcmPayload, 0, pcmPayload.size)
+                                        }
                                     }
                                 }
                             } catch (_: Exception) {
                             } finally {
+                                currentSpeakerSocket.compareAndSet(socket, null)
                                 activeSpeakerClientIps.remove(outputStream)
                                 isSpeakerFeedActive.set(activeSpeakerClientIps.isNotEmpty())
                                 updateClientCount()
@@ -520,6 +537,15 @@ class CyberStreamServer(
                     // Speaker audio stream receiver (PC plays audio to phone speaker)
                     uri.startsWith("/speaker_feed") && method.equals("POST", ignoreCase = true) -> {
                         socket.soTimeout = 0
+                        val contentType = headers["content-type"] ?: ""
+                        val hdrChannels = Regex("channels=(\\d+)").find(contentType)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        val reqChannels = extractQueryParam(uri, "channels")?.toIntOrNull() ?: hdrChannels ?: 2
+                        val sessionEpoch = activeSpeakerEpoch.incrementAndGet()
+                        val prevSpeakerSock = currentSpeakerSocket.getAndSet(socket)
+                        if (prevSpeakerSock != null && prevSpeakerSock !== socket) {
+                            try { prevSpeakerSock.close() } catch (_: Exception) {}
+                        }
+
                         val respHeader = "HTTP/1.1 200 OK\r\nServer: DASMO-CYBER-CAPTURE/1.0\r\nAccess-Control-Allow-Origin: *\r\nConnection: keep-alive\r\n\r\n".toByteArray()
                         outputStream.write(respHeader)
                         outputStream.flush()
@@ -527,39 +553,52 @@ class CyberStreamServer(
                         if (normalizedIp != null) activeSpeakerClientIps[outputStream] = normalizedIp
                         isSpeakerFeedActive.set(activeSpeakerClientIps.isNotEmpty())
                         updateClientCount()
-                        Log.i("CyberStreamServer", "[SPEAKER] PC audio stream connected from ${normalizedIp ?: socket.inetAddress?.hostAddress}")
+                        Log.i("CyberStreamServer", "[SPEAKER] PC audio stream connected (${reqChannels}ch, epoch=$sessionEpoch) from ${normalizedIp ?: socket.inetAddress?.hostAddress}")
 
                         val buffer = ByteArray(4096)
-                        var leftover: Byte? = null
+                        val frameStep = if (reqChannels == 1) 2 else 4
+                        var leftoverCount = 0
+                        val leftoverBytes = ByteArray(4)
                         try {
-                            while (socket.isConnected && !socket.isClosed && isRunning.get()) {
+                            while (socket.isConnected && !socket.isClosed && isRunning.get() && activeSpeakerEpoch.get() == sessionEpoch) {
                                 val read = inputStream.read(buffer)
                                 if (read <= 0) break
 
-                                // Guarantee 16-bit sample alignment (even byte count)
-                                val combined: ByteArray
-                                if (leftover != null) {
-                                    combined = ByteArray(read + 1)
-                                    combined[0] = leftover
-                                    System.arraycopy(buffer, 0, combined, 1, read)
-                                    leftover = null
+                                val totalBytes = leftoverCount + read
+                                val alignedLen = (totalBytes / frameStep) * frameStep
+                                val newLeftover = totalBytes - alignedLen
+
+                                if (alignedLen > 0) {
+                                    val aligned = ByteArray(alignedLen)
+                                    var dst = 0
+                                    if (leftoverCount > 0) {
+                                        System.arraycopy(leftoverBytes, 0, aligned, 0, leftoverCount)
+                                        dst = leftoverCount
+                                    }
+                                    val copyIn = alignedLen - dst
+                                    System.arraycopy(buffer, 0, aligned, dst, copyIn)
+                                    if (newLeftover > 0) {
+                                        System.arraycopy(buffer, copyIn, leftoverBytes, 0, newLeftover)
+                                    }
+                                    leftoverCount = newLeftover
+
+                                    if (activeSpeakerEpoch.get() == sessionEpoch) {
+                                        if (reqChannels == 1) {
+                                            val stereo = convertMonoToStereoPcm(aligned, aligned.size)
+                                            onSpeakerPcmReceived(stereo, 0, stereo.size)
+                                        } else {
+                                            onSpeakerPcmReceived(aligned, 0, aligned.size)
+                                        }
+                                    }
                                 } else {
-                                    combined = buffer
-                                }
-
-                                val totalBytes = if (combined === buffer) read else combined.size
-                                val playableLength = totalBytes - (totalBytes % 2)
-                                if (totalBytes % 2 != 0) {
-                                    leftover = combined[totalBytes - 1]
-                                }
-
-                                if (playableLength > 0) {
-                                    onSpeakerPcmReceived(combined, 0, playableLength)
+                                    System.arraycopy(buffer, 0, leftoverBytes, leftoverCount, read)
+                                    leftoverCount = totalBytes
                                 }
                             }
                         } catch (e: Exception) {
                             Log.w("CyberStreamServer", "[SPEAKER] Audio stream error: ${e.message}")
                         } finally {
+                            currentSpeakerSocket.compareAndSet(socket, null)
                             activeSpeakerClientIps.remove(outputStream)
                             isSpeakerFeedActive.set(activeSpeakerClientIps.isNotEmpty())
                             updateClientCount()
@@ -756,10 +795,25 @@ class CyberStreamServer(
         }
     }
 
+    private fun convertMonoToStereoPcm(mono: ByteArray, length: Int): ByteArray {
+        val samples = length / 2
+        val stereo = ByteArray(samples * 4)
+        for (i in 0 until samples) {
+            val b0 = mono[i * 2]
+            val b1 = mono[i * 2 + 1]
+            val outIdx = i * 4
+            stereo[outIdx] = b0
+            stereo[outIdx + 1] = b1
+            stereo[outIdx + 2] = b0
+            stereo[outIdx + 3] = b1
+        }
+        return stereo
+    }
+
     /** Per-client non-blocking audio writer so one slow TCP socket never stalls mic broadcast or drops packets for other clients. */
     private inner class QueuedAudioOutputStream(
         private val delegate: OutputStream,
-        capacity: Int = 24
+        capacity: Int = 32
     ) : OutputStream() {
         private val queue = LinkedBlockingQueue<ByteArray>(capacity)
         private val open = AtomicBoolean(true)
@@ -901,6 +955,10 @@ class CyberStreamServer(
         _bitrateKbpsFlow.value = 0
         bytesInLastSecond.set(0)
         isSpeakerFeedActive.set(false)
+        activeSpeakerEpoch.incrementAndGet()
+        currentSpeakerSocket.getAndSet(null)?.let {
+            try { it.close() } catch (_: Exception) {}
+        }
 
         try {
             serverSocket?.close()

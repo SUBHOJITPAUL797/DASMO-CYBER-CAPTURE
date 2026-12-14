@@ -169,9 +169,9 @@ class StatefulResampler:
 class AdaptiveAudioRingBuffer:
     """
     Smooth real-time jitter buffer & soft-PLC (Packet Loss Concealment) for WASAPI audio playback.
-    Eliminates Wi-Fi voice breakage, clicks, and unbounded latency drift.
+    Eliminates Wi-Fi voice breakage, clicks, pitch warble, and unbounded latency drift.
     """
-    def __init__(self, sample_rate: int = 48000, channels: int = 2, prebuffer_ms: float = 30.0, max_cushion_ms: float = 120.0):
+    def __init__(self, sample_rate: int = 48000, channels: int = 2, prebuffer_ms: float = 45.0, max_cushion_ms: float = 180.0):
         self.sample_rate = max(8000, int(sample_rate))
         self.channels = max(1, int(channels))
         self.capacity = max(self.sample_rate, 8192)
@@ -182,8 +182,9 @@ class AdaptiveAudioRingBuffer:
         self.lock = threading.Lock()
 
         self.start_prebuffer_frames = max(256, int(round(self.sample_rate * prebuffer_ms / 1000.0)))
-        self.target_frames = self.start_prebuffer_frames
-        self.high_watermark_frames = max(self.start_prebuffer_frames + 512, int(round(self.sample_rate * 0.085)))
+        self.target_frames = max(self.start_prebuffer_frames, int(round(self.sample_rate * max(prebuffer_ms, 45.0) / 1000.0))) if prebuffer_ms >= 40.0 else self.start_prebuffer_frames
+        default_hw = max(0.078, (max_cushion_ms / 1000.0) * 0.72)
+        self.high_watermark_frames = max(self.start_prebuffer_frames + 512, int(round(self.sample_rate * default_hw)))
         self.max_cushion_frames = max(self.high_watermark_frames + 512, int(round(self.sample_rate * max_cushion_ms / 1000.0)))
 
         self.buffering = True
@@ -269,16 +270,17 @@ class AdaptiveAudioRingBuffer:
 
             if self.available >= needed_frames:
                 self.empty_runs = 0
-                # Gentle clock-skew time-compression (~2% faster pull) when cushion sits above high watermark
+                # Phase-continuous micro-nudge (~0.2-1% drift pull) anchored to last_out_frame so seams never buzz
                 if self.available > self.high_watermark_frames:
-                    extra = max(1, min(needed_frames // 32, self.available - needed_frames))
+                    extra = max(1, min(max(2, needed_frames // 64), self.available - needed_frames))
                     src_len = needed_frames + extra
                     src = self._consume_linear(src_len)
-                    positions = np.linspace(0.0, src_len - 1.0, needed_frames, dtype=np.float64)
+                    buf = np.vstack((self.last_out_frame[None, :], src))
+                    positions = np.linspace(0.0, float(src_len), needed_frames + 1, dtype=np.float64)[1:]
                     idx0 = np.floor(positions).astype(np.int64)
-                    idx1 = np.minimum(idx0 + 1, src_len - 1)
+                    idx1 = np.minimum(idx0 + 1, src_len)
                     frac = (positions - idx0).astype(np.float32)[:, None]
-                    out = src[idx0] * (1.0 - frac) + src[idx1] * frac
+                    out = buf[idx0] * (1.0 - frac) + buf[idx1] * frac
                     self.trim_count += 1
                 else:
                     out = self._consume_linear(needed_frames)
@@ -414,6 +416,7 @@ class PcToPhoneSpeakerTransmitter:
     def _network_sender_loop(self):
         """Dedicated thread to send queued PCM chunks to phone with zero latency and smooth continuity."""
         avrt_handle = boost_current_thread_priority()
+        last_err_log = 0.0
         while self.running:
             sock = None
             try:
@@ -425,18 +428,20 @@ class PcToPhoneSpeakerTransmitter:
 
                 is_ws = True
                 try:
-                    ws_handshake(sock, "/ws/speaker", self.ip, self.port)
-                    print(f"[+] Connected to Phone Speaker via WebSocket (ws://{self.ip}:{self.port}/ws/speaker) [48kHz STEREO]", flush=True)
+                    ws_handshake(sock, "/ws/speaker?channels=2", self.ip, self.port)
+                    print(f"[+] Connected to Phone Speaker via WebSocket (ws://{self.ip}:{self.port}/ws/speaker?channels=2) [48kHz STEREO]", flush=True)
+                    last_err_log = 0.0
                 except Exception:
                     is_ws = False
                     http_header = (
-                        f"POST /speaker_feed HTTP/1.1\r\n"
+                        f"POST /speaker_feed?channels=2 HTTP/1.1\r\n"
                         f"Host: {self.ip}:{self.port}\r\n"
                         f"Content-Type: audio/x-raw; rate={SAMPLE_RATE}; channels={SPEAKER_CHANNELS}; format=s16le\r\n"
                         f"Connection: keep-alive\r\n\r\n"
                     ).encode('utf-8')
                     sock.sendall(http_header)
                     print(f"[+] Connected to Phone Speaker via HTTP fallback ({self.ip}:{self.port}/speaker_feed)", flush=True)
+                    last_err_log = 0.0
 
                 while self.running:
                     try:
@@ -444,9 +449,9 @@ class PcToPhoneSpeakerTransmitter:
                     except queue.Empty:
                         continue
 
-                    # Tight real-time latency guard: trim only if queue backed up > 10 chunks (~100ms)
-                    if self.audio_queue.qsize() > 10:
-                        while self.audio_queue.qsize() > 3:
+                    # Trim only if queue backed up > 16 chunks (~160ms) so normal Wi-Fi bursts never stutter
+                    if self.audio_queue.qsize() > 16:
+                        while self.audio_queue.qsize() > 6:
                             try:
                                 self.audio_queue.get_nowait()
                             except Exception:
@@ -459,8 +464,11 @@ class PcToPhoneSpeakerTransmitter:
 
             except Exception as e:
                 if self.running:
-                    print(f"[*] Speaker relay notice: {e}", flush=True)
-                    time.sleep(1.0)
+                    now = time.time()
+                    if now - last_err_log >= 25.0:
+                        last_err_log = now
+                        print(f"[*] Speaker relay notice: {e}", flush=True)
+                    time.sleep(1.2)
             finally:
                 if sock:
                     try:
@@ -525,6 +533,8 @@ class PcToPhoneSpeakerTransmitter:
 
         loopback_resampler = StatefulResampler(dev_rate, SAMPLE_RATE, channels=2) if dev_rate != SAMPLE_RATE else None
         last_rms_log = 0.0
+        pcm_packet_buf = bytearray()
+        target_packet_bytes = BLOCK_SIZE * 4  # 1920 bytes = exact 10ms @ 48kHz stereo
 
         def callback(in_data, frame_count, time_info, status):
             nonlocal last_rms_log
@@ -562,18 +572,19 @@ class PcToPhoneSpeakerTransmitter:
                     if max_amp > 150:
                         print(f"[SPEAKER STREAMING] Audio active: Peak = {max_amp} / 32767 -> Playing on Phone (Stereo 48kHz)", flush=True)
 
-                pcm_bytes = pcm_stereo.tobytes()
-
-                # Low-latency non-blocking buffer push: trim stale chunks above ~120ms backlog
-                while self.audio_queue.qsize() >= 12:
+                pcm_packet_buf.extend(pcm_stereo.tobytes())
+                while len(pcm_packet_buf) >= target_packet_bytes:
+                    pkt = bytes(pcm_packet_buf[:target_packet_bytes])
+                    del pcm_packet_buf[:target_packet_bytes]
+                    while self.audio_queue.qsize() >= 18:
+                        try:
+                            self.audio_queue.get_nowait()
+                        except Exception:
+                            break
                     try:
-                        self.audio_queue.get_nowait()
+                        self.audio_queue.put_nowait(pkt)
                     except Exception:
-                        break
-                try:
-                    self.audio_queue.put_nowait(pcm_bytes)
-                except Exception:
-                    pass
+                        pass
             except Exception:
                 pass
 
@@ -668,12 +679,17 @@ class PhoneMicToPcReceiver:
         except Exception:
             pass
 
+        last_err_log = 0.0
         while self.running:
             try:
                 self._stream_mic()
+                last_err_log = 0.0
             except Exception as e:
-                print(f"[*] Phone mic reconnection notice: {e} - auto-reconnecting in 0.5s...", flush=True)
-            time.sleep(0.5)
+                now = time.time()
+                if now - last_err_log >= 25.0:
+                    last_err_log = now
+                    print(f"[*] Phone mic reconnection notice: {e} - auto-reconnecting...", flush=True)
+            time.sleep(0.8)
 
     def _candidate_virtual_cable_indices(self):
         """Returns ordered list of candidate output device indices for VB-Cable / DASMO Cyber Audio Link."""
@@ -799,8 +815,6 @@ class PhoneMicToPcReceiver:
             sock.settimeout(4)
             sock.connect((self.ip, self.port))
             sock.settimeout(None)
-            ws_handshake(sock, "/ws/mic", self.ip, self.port)
-            print(f"[SUCCESS] Phone Microphone stream active via WebSocket ({WS_MIC_URL})", flush=True)
             self._play_ws_mic(sock, cable_dev_index)
             return
         except Exception:
@@ -845,7 +859,7 @@ class PhoneMicToPcReceiver:
 
             # Close non-callback probe stream so callback stream opens cleanly with initialized ring
             cb_channels[0] = max(1, ch)
-            ring = AdaptiveAudioRingBuffer(sample_rate=rate, channels=ch, prebuffer_ms=30.0, max_cushion_ms=110.0)
+            ring = AdaptiveAudioRingBuffer(sample_rate=rate, channels=ch, prebuffer_ms=45.0, max_cushion_ms=180.0)
             tmp_ring[0] = ring
             resampler = self._create_mic_converter(ch, rate)
 
@@ -891,7 +905,20 @@ class PhoneMicToPcReceiver:
 
             return s, ch, rate, is_cb, ring, resampler
 
+        # Open virtual mic device BEFORE WS handshake so Android doesn't build a 600ms startup backlog during WASAPI probe
         stream, target_ch, target_rate, is_cb, ring, resampler = open_and_start_pipeline()
+        try:
+            ws_handshake(sock, "/ws/mic", self.ip, self.port)
+            print(f"[SUCCESS] Phone Microphone stream active via WebSocket ({WS_MIC_URL})", flush=True)
+        except Exception:
+            writer_stop.set()
+            if stream is not None:
+                try:
+                    stream.stop_stream()
+                    stream.close()
+                except Exception:
+                    pass
+            raise
         last_mic_log = 0.0
         last_dev_scan = time.time()
 

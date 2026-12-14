@@ -1,4 +1,4 @@
-const { spawn, exec, execFile } = require('child_process');
+const { spawn, exec, execFile, execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { app } = require('electron');
@@ -46,11 +46,23 @@ function getDriverScriptPath(scriptName) {
     return path.join(process.cwd(), 'drivers', scriptName);
 }
 
-function forceKillProcess(proc) {
+function forceKillProcess(proc, syncWait = false) {
     if (!proc) return;
     try {
         if (process.platform === 'win32' && proc.pid) {
-            exec(`taskkill /pid ${proc.pid} /T /F`, () => {});
+            if (syncWait) {
+                try {
+                    execFileSync('taskkill.exe', ['/pid', String(proc.pid), '/T', '/F'], {
+                        windowsHide: true,
+                        stdio: 'ignore',
+                        timeout: 1500
+                    });
+                } catch (_) {
+                    exec(`taskkill /pid ${proc.pid} /T /F`, { windowsHide: true }, () => {});
+                }
+            } else {
+                exec(`taskkill /pid ${proc.pid} /T /F`, { windowsHide: true }, () => {});
+            }
         } else {
             proc.kill('SIGKILL');
         }
@@ -193,15 +205,15 @@ class HardwareDriverBridge extends EventEmitter {
         const bgColorArg = `${this.currentBgColor?.r ?? 255},${this.currentBgColor?.g ?? 255},${this.currentBgColor?.b ?? 255}`;
 
         try {
-            this.bridgeProcess = spawn(this.pythonPath, [scriptPath, phoneIp, '60', bgModeArg, bgColorArg], {
+            const spawnedProc = spawn(this.pythonPath, [scriptPath, phoneIp, '60', bgModeArg, bgColorArg], {
                 stdio: ['pipe', 'pipe', 'pipe'],
                 env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', PYTHONUNBUFFERED: '1' }
             });
-
+            this.bridgeProcess = spawnedProc;
             this.isActive = true;
             this.status = 'running';
 
-            this.bridgeProcess.stdout.on('data', (data) => {
+            spawnedProc.stdout.on('data', (data) => {
                 const text = data.toString();
                 console.log('[VirtualCam Driver]', text);
                 if (text.includes('[SUCCESS]') || text.includes('Virtual Camera active')) {
@@ -209,18 +221,20 @@ class HardwareDriverBridge extends EventEmitter {
                 }
             });
 
-            this.bridgeProcess.stderr.on('data', (data) => {
+            spawnedProc.stderr.on('data', (data) => {
                 console.warn('[VirtualCam Driver Warning]', data.toString());
             });
 
-            this.bridgeProcess.on('exit', (code) => {
+            spawnedProc.on('exit', (code) => {
+                if (this.bridgeProcess !== spawnedProc) return;
                 this.isActive = false;
                 this.bridgeProcess = null;
                 this.status = 'idle';
                 this.emit('status_change', { status: 'idle', message: `Virtual camera bridge stopped (code ${code})` });
             });
 
-            this.bridgeProcess.on('error', (err) => {
+            spawnedProc.on('error', (err) => {
+                if (this.bridgeProcess !== spawnedProc) return;
                 this.isActive = false;
                 this.bridgeProcess = null;
                 this.status = 'error';
@@ -234,8 +248,9 @@ class HardwareDriverBridge extends EventEmitter {
 
     stopVirtualCamera() {
         if (this.bridgeProcess) {
-            forceKillProcess(this.bridgeProcess);
+            const old = this.bridgeProcess;
             this.bridgeProcess = null;
+            forceKillProcess(old, true);
         }
         this.isActive = false;
         this.status = 'idle';
@@ -322,12 +337,13 @@ class HardwareDriverBridge extends EventEmitter {
         if (!fs.existsSync(scriptPath)) return;
 
         try {
-            this.audioProcess = spawn(this.pythonPath, [scriptPath, phoneIp], {
+            const spawnedAudio = spawn(this.pythonPath, [scriptPath, phoneIp], {
                 stdio: ['pipe', 'pipe', 'pipe'],
                 env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', PYTHONUNBUFFERED: '1' }
             });
+            this.audioProcess = spawnedAudio;
 
-            this.audioProcess.stdout.on('data', (d) => {
+            spawnedAudio.stdout.on('data', (d) => {
                 const text = d.toString();
                 console.log('[Audio Bridge]', text);
                 if (text.includes('[DASMO_MIC_STATUS] MISSING_DRIVER')) {
@@ -340,19 +356,21 @@ class HardwareDriverBridge extends EventEmitter {
                 }
             });
 
-            this.audioProcess.stderr.on('data', (d) => {
+            spawnedAudio.stderr.on('data', (d) => {
                 console.warn('[Audio Bridge Warning/Err]', d.toString());
             });
 
-            this.audioProcess.on('exit', (code) => {
+            spawnedAudio.on('exit', (code) => {
                 console.log(`[Audio Bridge] Process exited with code ${code}`);
+                if (this.audioProcess !== spawnedAudio) return;
                 this.audioProcess = null;
                 this.currentAudioIp = null;
                 this.emit('audio_status_change', { isAudioActive: false });
             });
 
-            this.audioProcess.on('error', (err) => {
+            spawnedAudio.on('error', (err) => {
                 console.error('[Audio Bridge Process Error]', err);
+                if (this.audioProcess !== spawnedAudio) return;
                 this.audioProcess = null;
                 this.currentAudioIp = null;
                 this.emit('audio_status_change', { isAudioActive: false });
@@ -367,8 +385,9 @@ class HardwareDriverBridge extends EventEmitter {
     stopAudioBridge() {
         this.currentAudioIp = null;
         if (this.audioProcess) {
-            forceKillProcess(this.audioProcess);
+            const oldAudio = this.audioProcess;
             this.audioProcess = null;
+            forceKillProcess(oldAudio, true);
         }
     }
 

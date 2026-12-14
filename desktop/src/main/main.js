@@ -728,11 +728,13 @@ function handleWakeArgsOrPendingFile(argvList) {
         let wakeIp = '';
         let wakePort = 8080;
         let wakeName = '';
+        let wakeMode = 'CAMERA_MIC';
 
         for (const arg of (argvList || [])) {
             if (arg.startsWith('--wake-ip=')) wakeIp = arg.slice('--wake-ip='.length).trim();
             if (arg.startsWith('--wake-port=')) wakePort = parseInt(arg.slice('--wake-port='.length), 10) || 8080;
             if (arg.startsWith('--wake-name=')) wakeName = arg.slice('--wake-name='.length).trim();
+            if (arg.startsWith('--wake-mode=')) wakeMode = arg.slice('--wake-mode='.length).trim().toUpperCase() || 'CAMERA_MIC';
         }
 
         if (!wakeIp && fs.existsSync(PENDING_WAKE_FILE)) {
@@ -742,13 +744,18 @@ function handleWakeArgsOrPendingFile(argvList) {
                 wakeIp = parsed.phoneIp;
                 wakePort = parsed.port || 8080;
                 wakeName = parsed.phoneName || '';
+                if (parsed.streamMode) wakeMode = String(parsed.streamMode).toUpperCase();
             }
             try { fs.unlinkSync(PENDING_WAKE_FILE); } catch (_) {}
         }
 
         if (wakeIp) {
-            console.log(`[Main] Processing cold-start wake target: ${wakeIp}:${wakePort}`);
-            connectAndStartBridgesInMain(wakeIp, wakePort, wakeName || `DASMO Phone (${wakeIp})`, true);
+            console.log(`[Main] Processing cold-start wake target: ${wakeIp}:${wakePort} [${wakeMode}]`);
+            connectAndStartBridgesInMain(wakeIp, wakePort, wakeName || `DASMO Phone (${wakeIp})`, true, {
+                streamMode: wakeMode,
+                isCameraEnabled: wakeMode !== 'MIC_ONLY',
+                isMicEnabled: wakeMode !== 'CAMERA_ONLY'
+            });
         }
     } catch (_) {}
 }
@@ -1022,10 +1029,12 @@ async function resolveSecondaryLaunch() {
             const wakeIp = wakeIpArg.slice('--wake-ip='.length).trim();
             const portArg = (process.argv || []).find(a => a.startsWith('--wake-port='));
             const nameArg = (process.argv || []).find(a => a.startsWith('--wake-name='));
+            const modeArg = (process.argv || []).find(a => a.startsWith('--wake-mode='));
             const port = portArg ? parseInt(portArg.slice('--wake-port='.length), 10) || 8080 : 8080;
             const phoneName = nameArg ? nameArg.slice('--wake-name='.length).trim() : '';
+            const streamMode = (modeArg ? modeArg.slice('--wake-mode='.length).trim().toUpperCase() : '') || 'CAMERA_MIC';
             const ok = await sendLocalControlRequest(
-                `/wake?phone_ip=${encodeURIComponent(wakeIp)}&port=${port}&phone_name=${encodeURIComponent(phoneName)}`,
+                `/wake?phone_ip=${encodeURIComponent(wakeIp)}&port=${port}&phone_name=${encodeURIComponent(phoneName)}&stream_mode=${encodeURIComponent(streamMode)}`,
                 800
             );
             if (!ok) {
@@ -1034,6 +1043,7 @@ async function resolveSecondaryLaunch() {
                         phoneIp: wakeIp,
                         port,
                         phoneName,
+                        streamMode,
                         timestamp: Date.now() / 1000
                     }));
                 } catch (_) {}

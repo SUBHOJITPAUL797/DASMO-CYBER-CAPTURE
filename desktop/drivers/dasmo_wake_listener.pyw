@@ -152,11 +152,12 @@ def get_relay_ports():
     return ports
 
 
-def relay_to_running_desktop(phone_ip, port, phone_name):
+def relay_to_running_desktop(phone_ip, port, phone_name, stream_mode="CAMERA_MIC"):
     params = urllib.parse.urlencode({
         "phone_ip": phone_ip,
         "port": str(port),
-        "phone_name": phone_name
+        "phone_name": phone_name,
+        "stream_mode": stream_mode or "CAMERA_MIC",
     })
     for target_port in get_relay_ports():
         try:
@@ -164,21 +165,22 @@ def relay_to_running_desktop(phone_ip, port, phone_name):
             req = urllib.request.Request(url)
             with urllib.request.urlopen(req, timeout=1.5) as resp:
                 resp.read()
-            logger.info("Relayed WAKE to running desktop via 127.0.0.1:%s for %s (%s:%s)", target_port, phone_name, phone_ip, port)
+            logger.info("Relayed WAKE [%s] to running desktop via 127.0.0.1:%s for %s (%s:%s)", stream_mode, target_port, phone_name, phone_ip, port)
             return True
         except Exception:
             continue
     logger.warning("Relay failed on local ports; wrote pending wake file for %s (%s:%s)", phone_name, phone_ip, port)
-    write_pending_wake(phone_ip, port, phone_name)
+    write_pending_wake(phone_ip, port, phone_name, stream_mode)
     return False
 
 
-def write_pending_wake(phone_ip, port, phone_name):
+def write_pending_wake(phone_ip, port, phone_name, stream_mode="CAMERA_MIC"):
     try:
         payload = {
             "phoneIp": phone_ip,
             "port": int(port),
             "phoneName": phone_name,
+            "streamMode": stream_mode or "CAMERA_MIC",
             "timestamp": time.time()
         }
         with open(PENDING_WAKE_FILE, "w", encoding="utf-8") as f:
@@ -187,7 +189,7 @@ def write_pending_wake(phone_ip, port, phone_name):
         pass
 
 
-def launch_desktop(phone_ip="", port=8080, phone_name="DASMO Phone"):
+def launch_desktop(phone_ip="", port=8080, phone_name="DASMO Phone", stream_mode="CAMERA_MIC"):
     if is_installer_upgrading():
         logger.info("Skipped desktop launch because MSI installer upgrade lock is active")
         return False
@@ -195,16 +197,16 @@ def launch_desktop(phone_ip="", port=8080, phone_name="DASMO Phone"):
     if exe:
         try:
             if phone_ip:
-                write_pending_wake(phone_ip, port, phone_name)
+                write_pending_wake(phone_ip, port, phone_name, stream_mode)
             args = [exe, "--hidden"]
             if phone_ip:
-                args.extend([f"--wake-ip={phone_ip}", f"--wake-port={port}", f"--wake-name={phone_name}"])
+                args.extend([f"--wake-ip={phone_ip}", f"--wake-port={port}", f"--wake-name={phone_name}", f"--wake-mode={stream_mode}"])
             subprocess.Popen(
                 args,
                 creationflags=0x00000008 | 0x00000200 | 0x08000000,  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
                 close_fds=True
             )
-            logger.info("Launched desktop silently (--hidden) from %s for %s (%s:%s)", exe, phone_name, phone_ip, port)
+            logger.info("Launched desktop silently (--hidden, mode=%s) from %s for %s (%s:%s)", stream_mode, exe, phone_name, phone_ip, port)
             return True
         except Exception as e:
             logger.error("Failed launching desktop exe %s: %s", exe, e)
@@ -266,16 +268,17 @@ def main():
             phone_ip = parsed.get("phone_ip") or addr[0]
             port = int(parsed.get("port") or 8080)
             phone_name = parsed.get("phone_name") or parsed.get("device_name") or f"DASMO Phone ({phone_ip})"
+            stream_mode = str(parsed.get("stream_mode") or "CAMERA_MIC").upper()
 
             now = time.time()
             if is_desktop_running():
                 if now - last_relay_time > 1.5:
                     last_relay_time = now
-                    relay_to_running_desktop(phone_ip, port, phone_name)
+                    relay_to_running_desktop(phone_ip, port, phone_name, stream_mode)
             else:
                 if now - last_launch_time > 4.0:
                     last_launch_time = now
-                    launch_desktop(phone_ip, port, phone_name)
+                    launch_desktop(phone_ip, port, phone_name, stream_mode)
         except Exception as e:
             logger.exception("Unexpected error in wake watchdog loop: %s", e)
             time.sleep(0.5)

@@ -23,6 +23,7 @@ import java.io.OutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.sqrt
@@ -75,15 +76,21 @@ class CyberAudioEngine(private val context: Context) {
     @Volatile
     private var activeOnPcmChunk: ((ByteArray, Int) -> Unit)? = null
 
-    // Decoupled Low-Latency Adaptive Jitter Buffer (30 chunks = 600ms capacity ceiling)
-    private val speakerQueue = java.util.concurrent.LinkedBlockingQueue<ByteArray>(30)
+    // Decoupled Low-Latency Adaptive Byte-Based Jitter Buffer (48kHz Stereo S16LE = 192 bytes/ms)
+    private val speakerQueue = LinkedBlockingQueue<ByteArray>(48)
+    private val queuedSpeakerBytes = AtomicInteger(0)
+    private val speakerAlignLock = Any()
+    private val speakerAlignBuf = ByteArray(4)
+    private var speakerAlignLen = 0
+    @Volatile private var needTrimFade = false
     @Volatile private var isSpeakerWorkerRunning = false
     private var speakerWorkerThread: Thread? = null
 
-    // Adaptive buffering state
+    // Adaptive buffering thresholds (bytes @ 48kHz stereo = 192 bytes/ms)
     @Volatile private var isBuffering = true
-    private val prebufferChunks = 2   // 2 chunks (~20ms @ 10ms framing) for ultra-low latency & smooth recovery
-    private val maxLagChunks = 6      // 6 chunks (~60ms) ceiling before gentle excess drain
+    private val prebufferBytes = 7680    // 40ms smooth initial cushion against Wi-Fi DTIM bursts
+    private val targetTrimBytes = 11520  // 60ms trim target when catching up after severe lag
+    private val maxCushionBytes = 30720  // 160ms ceiling before draining excess lag
 
     fun isMicCapturing(): Boolean = isMicCaptureRunning && recordThread?.isAlive == true
 
@@ -555,9 +562,9 @@ class CyberAudioEngine(private val context: Context) {
             audioTrack?.release()
             audioTrack = null
 
-            // High-resolution low-latency stereo hardware buffer size (~20-40ms headroom)
+            // High-resolution stereo AudioTrack hardware cushion (~80ms HAL ring avoids Samsung fast-track underruns while blocking writes keep ~40-60ms real-time latency)
             val minBufSize = AudioTrack.getMinBufferSize(sampleRate, channelConfigOut, audioFormat)
-            val bufferSize = (minBufSize * 2).coerceAtLeast(3840)
+            val bufferSize = (minBufSize * 3).coerceAtLeast(15360)
 
             applyAudioRouting(routing)
 
@@ -602,7 +609,7 @@ class CyberAudioEngine(private val context: Context) {
                     .setBufferSizeInBytes(bufferSize)
                     .setTransferMode(AudioTrack.MODE_STREAM)
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && routing == AudioRouting.EARPIECE) {
                     trackBuilder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                 }
 
@@ -768,6 +775,7 @@ class CyberAudioEngine(private val context: Context) {
             }
 
             var needsFadeIn = true
+            var emptyPolls = 0
 
             while (isSpeakerWorkerRunning) {
                 try {
@@ -777,14 +785,15 @@ class CyberAudioEngine(private val context: Context) {
                         continue
                     }
 
-                    // Adaptive pre-buffering gate: accumulate prebufferChunks (60ms) before starting/resuming
+                    // Adaptive pre-buffering gate: accumulate ~40ms before starting/resuming after underrun
                     if (isBuffering) {
-                        if (speakerQueue.size < prebufferChunks) {
-                            Thread.sleep(5)
+                        if (queuedSpeakerBytes.get() < prebufferBytes) {
+                            Thread.sleep(4)
                             continue
                         } else {
                             isBuffering = false
                             needsFadeIn = true
+                            emptyPolls = 0
                         }
                     }
 
@@ -794,18 +803,24 @@ class CyberAudioEngine(private val context: Context) {
                         } catch (_: Exception) {}
                     }
 
-                    // Blocking poll for next PCM chunk from network (poll up to 45ms)
-                    val chunk = speakerQueue.poll(45, TimeUnit.MILLISECONDS)
+                    val chunk = speakerQueue.poll(15, TimeUnit.MILLISECONDS)
                     if (chunk == null) {
-                        // Network starved / packet gap detected: soft fade-in on resume without stalling for multi-chunk prebuffer
+                        emptyPolls++
                         needsFadeIn = true
+                        if (emptyPolls >= 4) {
+                            isBuffering = true
+                        }
                         continue
                     }
+                    emptyPolls = 0
+                    queuedSpeakerBytes.addAndGet(-chunk.size)
+                    if (queuedSpeakerBytes.get() < 0) queuedSpeakerBytes.set(0)
 
-                    // Apply anti-click micro-ramp on start or recovery
-                    if (needsFadeIn) {
+                    // Apply anti-click micro-ramp on start, trim seam, or recovery
+                    if (needsFadeIn || needTrimFade) {
                         applySoftFadeIn(chunk)
                         needsFadeIn = false
+                        needTrimFade = false
                     }
 
                     var totalWritten = 0
@@ -833,26 +848,69 @@ class CyberAudioEngine(private val context: Context) {
         }
     }
 
-    fun playSpeakerPcmChunk(data: ByteArray, offset: Int, length: Int) {
+    internal fun prepareSpeakerStereoFrame(
+        data: ByteArray,
+        offset: Int,
+        length: Int,
+        channels: Int = 2
+    ): ByteArray? {
+        if (length <= 0) return null
+        val frameUnit = if (channels == 1) 2 else 4
+        synchronized(speakerAlignLock) {
+            val total = speakerAlignLen + length
+            val alignedLen = (total / frameUnit) * frameUnit
+            val newRemainder = total - alignedLen
+
+            if (alignedLen <= 0) {
+                System.arraycopy(data, offset, speakerAlignBuf, speakerAlignLen, length)
+                speakerAlignLen = total
+                return null
+            }
+
+            val alignedBytes = ByteArray(alignedLen)
+            var dstPos = 0
+            if (speakerAlignLen > 0) {
+                System.arraycopy(speakerAlignBuf, 0, alignedBytes, 0, speakerAlignLen)
+                dstPos = speakerAlignLen
+            }
+            val copyFromInput = alignedLen - dstPos
+            System.arraycopy(data, offset, alignedBytes, dstPos, copyFromInput)
+
+            if (newRemainder > 0) {
+                System.arraycopy(data, offset + copyFromInput, speakerAlignBuf, 0, newRemainder)
+            }
+            speakerAlignLen = newRemainder
+
+            return if (channels == 1) {
+                convertMonoToStereo(alignedBytes, 0, alignedBytes.size)
+            } else {
+                alignedBytes
+            }
+        }
+    }
+
+    fun playSpeakerPcmChunk(data: ByteArray, offset: Int, length: Int, channels: Int = 2) {
         if (length <= 0) return
         try {
             ensureSpeakerWorkerStarted()
 
-            val chunk = if (length == 1920 || length % 4 != 0) {
-                convertMonoToStereo(data, offset, length)
-            } else {
-                data.copyOfRange(offset, offset + length)
+            val chunk = prepareSpeakerStereoFrame(data, offset, length, channels) ?: return
+
+            // Smooth Wi-Fi jitter drift control using byte/ms cushion instead of fixed packet count
+            if (queuedSpeakerBytes.get() > maxCushionBytes) {
+                while (queuedSpeakerBytes.get() > targetTrimBytes) {
+                    val dropped = speakerQueue.poll() ?: break
+                    queuedSpeakerBytes.addAndGet(-dropped.size)
+                    needTrimFade = true
+                }
+                if (queuedSpeakerBytes.get() < 0) queuedSpeakerBytes.set(0)
             }
 
-            // Real-time jitter drift control:
-            // Trim only if backlog exceeds maxLagChunks (12 chunks = ~240ms ceiling)
-            while (speakerQueue.size > maxLagChunks) {
-                speakerQueue.poll()
+            if (speakerQueue.offer(chunk)) {
+                queuedSpeakerBytes.addAndGet(chunk.size)
             }
 
-            speakerQueue.offer(chunk)
-
-            if (isBuffering && speakerQueue.size >= prebufferChunks) {
+            if (isBuffering && queuedSpeakerBytes.get() >= prebufferBytes) {
                 isBuffering = false
             }
         } catch (e: Exception) {
@@ -863,9 +921,14 @@ class CyberAudioEngine(private val context: Context) {
     fun stopSpeakerPlayback() {
         isSpeakerWorkerRunning = false
         isBuffering = true
+        needTrimFade = false
         speakerWorkerThread?.interrupt()
         speakerWorkerThread = null
         speakerQueue.clear()
+        queuedSpeakerBytes.set(0)
+        synchronized(speakerAlignLock) {
+            speakerAlignLen = 0
+        }
 
         try {
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
