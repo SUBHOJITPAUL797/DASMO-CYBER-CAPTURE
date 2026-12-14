@@ -11,6 +11,7 @@ import socket
 import threading
 import queue
 import ctypes
+import uuid
 import struct
 import base64
 import urllib.request
@@ -42,7 +43,10 @@ RAW_ARG = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
 if ":" in RAW_ARG:
     parts = RAW_ARG.split(":")
     PHONE_IP = parts[0].replace("http://", "").replace("https://", "").strip()
-    PORT = int(parts[1].strip())
+    try:
+        PORT = int(parts[1].strip())
+    except ValueError:
+        PORT = 8080
 else:
     PHONE_IP = RAW_ARG.replace("http://", "").replace("https://", "").strip()
     PORT = 8080
@@ -100,6 +104,259 @@ def set_socket_low_latency(sock, tos=0xB8, sndbuf=32768, rcvbuf=65536):
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, 0x10)
         except Exception:
             pass
+
+
+def compute_endpoint_gain(scalar: float, db_level: float, min_db: float, is_muted: bool) -> float:
+    """Converts Windows IAudioEndpointVolume scalar/dB/mute state into perceptual linear amplitude [0.0, 1.0]."""
+    if is_muted or scalar <= 0.001:
+        return 0.0
+    if scalar >= 0.999 or db_level >= -0.05:
+        return 1.0
+    if db_level > min_db + 0.05 and db_level <= 0.0:
+        return max(0.0, min(1.0, 10.0 ** (db_level / 20.0)))
+    clamped = max(0.0, min(1.0, float(scalar)))
+    return clamped * clamped
+
+
+def apply_gain_ramp_stereo(pcm_stereo: np.ndarray, prev_gain: float, target_gain: float):
+    """Applies smooth click-free per-frame gain ramping to 2-channel PCM (int16 or float32)."""
+    target_gain = max(0.0, min(1.0, float(target_gain)))
+    prev_gain = max(0.0, min(1.0, float(prev_gain)))
+    if len(pcm_stereo) == 0:
+        return pcm_stereo, target_gain
+    if prev_gain >= 0.9999 and target_gain >= 0.9999:
+        return pcm_stereo, 1.0
+    if prev_gain <= 0.0005 and target_gain <= 0.0005:
+        return np.zeros_like(pcm_stereo), 0.0
+
+    n = pcm_stereo.shape[0]
+    is_float = np.issubdtype(pcm_stereo.dtype, np.floating)
+    if abs(target_gain - prev_gain) > 1e-4 and n > 1:
+        ramp = np.linspace(prev_gain, target_gain, n, dtype=np.float32)[:, None]
+        scaled = pcm_stereo.astype(np.float32) * ramp
+    else:
+        scaled = pcm_stereo.astype(np.float32) * np.float32(target_gain)
+
+    if is_float:
+        return np.clip(scaled, -1.0, 1.0).astype(pcm_stereo.dtype), target_gain
+    return np.clip(np.rint(scaled), -32768, 32767).astype(np.int16), target_gain
+
+
+class WindowsEndpointVolumeReader:
+    """
+    Zero-dependency Windows CoreAudio (IMMDeviceEnumerator + IAudioEndpointVolume) volume & mute tracker.
+    Matches the captured loopback render endpoint so taskbar/hardware volume changes mirror onto PC -> Phone audio.
+    """
+    def __init__(self, loopback_device_name: str = ""):
+        self.loopback_device_name = loopback_device_name or ""
+        self.endpoint_name = "Default Render Endpoint"
+        self._ole32 = None
+        self._enum_ptr = None
+        self._vol_ptr = None
+        self._min_db = -64.0
+        self._last_gain = 1.0
+        self._last_scalar = 1.0
+        self._last_muted = False
+        self._guid_cls = None
+        self._pkey_cls = None
+        self._pv_cls = None
+        if os.name == 'nt':
+            self._init_com_types()
+            self.bind(loopback_device_name)
+
+    def _init_com_types(self):
+        from ctypes import wintypes
+
+        class GUID(ctypes.Structure):
+            _fields_ = [
+                ('Data1', wintypes.DWORD),
+                ('Data2', wintypes.WORD),
+                ('Data3', wintypes.WORD),
+                ('Data4', ctypes.c_ubyte * 8),
+            ]
+
+            @classmethod
+            def from_str(cls, s):
+                u = uuid.UUID(s)
+                return cls(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+
+        class PROPERTYKEY(ctypes.Structure):
+            _fields_ = [('fmtid', GUID), ('pid', wintypes.DWORD)]
+
+        class PROPVARIANT(ctypes.Structure):
+            _fields_ = [
+                ('vt', wintypes.USHORT),
+                ('wReserved1', wintypes.USHORT),
+                ('wReserved2', wintypes.USHORT),
+                ('wReserved3', wintypes.USHORT),
+                ('val', ctypes.c_void_p),
+                ('pad', ctypes.c_void_p),
+            ]
+
+        self._wintypes = wintypes
+        self._guid_cls = GUID
+        self._pkey_cls = PROPERTYKEY
+        self._pv_cls = PROPVARIANT
+        self._clsid_enum = GUID.from_str('{BCDE0395-E52F-467C-8E3D-C4579291692E}')
+        self._iid_enum = GUID.from_str('{A95664D2-9614-4F35-A746-DE8DB63617E6}')
+        self._iid_vol = GUID.from_str('{5CDF2C82-841E-4546-9722-0CF74078229A}')
+        self._pkey_friendly = PROPERTYKEY(GUID.from_str('{a45c254e-df1c-4efd-8020-67d146a850e0}'), 14)
+        self._ole32 = ctypes.OleDLL('ole32')
+        self._ole32.PropVariantClear.argtypes = [ctypes.c_void_p]
+
+    @staticmethod
+    def _vtbl_call(ptr, idx, restype, *argtypes):
+        vt = ctypes.cast(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+        return ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(vt[idx])
+
+    def _release_ptr(self, ptr):
+        if ptr:
+            try:
+                self._vtbl_call(ptr, 2, self._wintypes.ULONG)(ptr)
+            except Exception:
+                pass
+
+    def _read_friendly_name(self, dev_ptr) -> str:
+        ps_ptr = ctypes.c_void_p()
+        try:
+            open_ps = self._vtbl_call(dev_ptr, 4, ctypes.HRESULT, self._wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p))
+            open_ps(dev_ptr, 0, ctypes.byref(ps_ptr))
+            get_val = self._vtbl_call(ps_ptr, 5, ctypes.HRESULT, ctypes.POINTER(self._pkey_cls), ctypes.POINTER(self._pv_cls))
+            pv = self._pv_cls()
+            get_val(ps_ptr, ctypes.byref(self._pkey_friendly), ctypes.byref(pv))
+            try:
+                if pv.vt == 31 and pv.val:
+                    return ctypes.wstring_at(pv.val)
+            finally:
+                self._ole32.PropVariantClear(ctypes.byref(pv))
+        except Exception:
+            pass
+        finally:
+            self._release_ptr(ps_ptr.value)
+        return ""
+
+    def bind(self, loopback_device_name: str = ""):
+        if os.name != 'nt' or not self._ole32:
+            return
+        self.close()
+        self.loopback_device_name = loopback_device_name or self.loopback_device_name
+        target = self.loopback_device_name.replace('[Loopback]', '').strip().lower()
+
+        col_ptr = ctypes.c_void_p()
+        selected_dev = None
+        selected_name = ""
+        try:
+            try:
+                ctypes.windll.ole32.CoInitialize(None)
+            except Exception:
+                pass
+
+            enum_ptr = ctypes.c_void_p()
+            self._ole32.CoCreateInstance(
+                ctypes.byref(self._clsid_enum),
+                None,
+                23,
+                ctypes.byref(self._iid_enum),
+                ctypes.byref(enum_ptr),
+            )
+            self._enum_ptr = enum_ptr.value
+
+            # Match active eRender endpoint matching loopback_dev name before falling back to system default
+            if target:
+                enum_devs = self._vtbl_call(self._enum_ptr, 3, ctypes.HRESULT, ctypes.c_int, self._wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p))
+                enum_devs(self._enum_ptr, 0, 1, ctypes.byref(col_ptr))
+                cnt = self._wintypes.UINT()
+                self._vtbl_call(col_ptr.value, 3, ctypes.HRESULT, ctypes.POINTER(self._wintypes.UINT))(col_ptr.value, ctypes.byref(cnt))
+                item_fn = self._vtbl_call(col_ptr.value, 4, ctypes.HRESULT, self._wintypes.UINT, ctypes.POINTER(ctypes.c_void_p))
+                partial_match = None
+                partial_name = ""
+                for i in range(cnt.value):
+                    cand = ctypes.c_void_p()
+                    item_fn(col_ptr.value, i, ctypes.byref(cand))
+                    fname = self._read_friendly_name(cand.value)
+                    fname_l = fname.strip().lower()
+                    if fname_l and fname_l == target:
+                        selected_dev = cand.value
+                        selected_name = fname
+                        if partial_match:
+                            self._release_ptr(partial_match)
+                            partial_match = None
+                        break
+                    elif fname_l and (fname_l in target or target in fname_l) and partial_match is None:
+                        partial_match = cand.value
+                        partial_name = fname
+                    else:
+                        self._release_ptr(cand.value)
+                if selected_dev is None and partial_match is not None:
+                    selected_dev = partial_match
+                    selected_name = partial_name
+
+            if selected_dev is None:
+                def_ptr = ctypes.c_void_p()
+                self._vtbl_call(self._enum_ptr, 4, ctypes.HRESULT, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(
+                    self._enum_ptr, 0, 1, ctypes.byref(def_ptr)
+                )
+                selected_dev = def_ptr.value
+                selected_name = self._read_friendly_name(selected_dev) or "Default Render Endpoint"
+
+            vol_ptr = ctypes.c_void_p()
+            activate = self._vtbl_call(
+                selected_dev, 3, ctypes.HRESULT, ctypes.POINTER(self._guid_cls), self._wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
+            )
+            activate(selected_dev, ctypes.byref(self._iid_vol), 23, None, ctypes.byref(vol_ptr))
+            self._vol_ptr = vol_ptr.value
+            self.endpoint_name = selected_name or "Default Render Endpoint"
+
+            mn = ctypes.c_float(-64.0)
+            mx = ctypes.c_float(0.0)
+            inc = ctypes.c_float(0.1)
+            self._vtbl_call(
+                self._vol_ptr, 20, ctypes.HRESULT,
+                ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float)
+            )(self._vol_ptr, ctypes.byref(mn), ctypes.byref(mx), ctypes.byref(inc))
+            self._min_db = float(mn.value)
+        except Exception:
+            self.close()
+        finally:
+            self._release_ptr(selected_dev)
+            self._release_ptr(col_ptr.value)
+
+    def read_volume(self):
+        """Returns (gain, scalar, is_muted)."""
+        if os.name != 'nt':
+            return self._last_gain, self._last_scalar, self._last_muted
+        if not self._vol_ptr:
+            self.bind(self.loopback_device_name)
+            if not self._vol_ptr:
+                return self._last_gain, self._last_scalar, self._last_muted
+
+        for attempt in range(2):
+            try:
+                sc = ctypes.c_float()
+                db = ctypes.c_float()
+                mu = self._wintypes.BOOL()
+                self._vtbl_call(self._vol_ptr, 9, ctypes.HRESULT, ctypes.POINTER(ctypes.c_float))(self._vol_ptr, ctypes.byref(sc))
+                self._vtbl_call(self._vol_ptr, 8, ctypes.HRESULT, ctypes.POINTER(ctypes.c_float))(self._vol_ptr, ctypes.byref(db))
+                self._vtbl_call(self._vol_ptr, 15, ctypes.HRESULT, ctypes.POINTER(self._wintypes.BOOL))(self._vol_ptr, ctypes.byref(mu))
+                scalar = float(sc.value)
+                muted = bool(mu.value)
+                gain = compute_endpoint_gain(scalar, float(db.value), self._min_db, muted)
+                self._last_gain = gain
+                self._last_scalar = scalar
+                self._last_muted = muted
+                return gain, scalar, muted
+            except Exception:
+                if attempt == 0:
+                    self.bind(self.loopback_device_name)
+                else:
+                    return self._last_gain, self._last_scalar, self._last_muted
+        return self._last_gain, self._last_scalar, self._last_muted
+
+    def close(self):
+        self._release_ptr(self._vol_ptr)
+        self._vol_ptr = None
+        self._release_ptr(self._enum_ptr)
+        self._enum_ptr = None
 
 
 class StatefulResampler:
@@ -404,6 +661,7 @@ class PcToPhoneSpeakerTransmitter:
         self.audio_queue = queue.Queue(maxsize=30)  # Generous low-latency buffer (~600ms ceiling)
         self.running = True
         self.current_device_name = "Detecting..."
+        self._pc_volume_gain = 1.0
         
         # Start dedicated network sender thread
         self.sender_thread = threading.Thread(target=self._network_sender_loop, daemon=True)
@@ -532,12 +790,22 @@ class PcToPhoneSpeakerTransmitter:
         print(f"[+] Capturing PC system audio from: '{self.current_device_name}' ({dev_rate}Hz, {dev_channels}ch -> 48kHz Stereo)", flush=True)
 
         loopback_resampler = StatefulResampler(dev_rate, SAMPLE_RATE, channels=2) if dev_rate != SAMPLE_RATE else None
+        vol_reader = WindowsEndpointVolumeReader(self.current_device_name)
+        cur_gain, cur_scalar, cur_muted = vol_reader.read_volume()
+        self._pc_volume_gain = cur_gain
+        applied_gain = cur_gain
+        last_logged_pct = -1
+        last_logged_mute = cur_muted
+        print(
+            f"[SPEAKER VOLUME SYNC] Tracking Windows endpoint '{vol_reader.endpoint_name}' @ {round(cur_scalar * 100)}% (muted={cur_muted}, gain={cur_gain:.3f})",
+            flush=True
+        )
         last_rms_log = 0.0
         pcm_packet_buf = bytearray()
         target_packet_bytes = BLOCK_SIZE * 4  # 1920 bytes = exact 10ms @ 48kHz stereo
 
         def callback(in_data, frame_count, time_info, status):
-            nonlocal last_rms_log
+            nonlocal last_rms_log, applied_gain
             if not self.running or not in_data:
                 return (None, pyaudio.paContinue)
 
@@ -563,6 +831,9 @@ class PcToPhoneSpeakerTransmitter:
                     pcm_stereo = loopback_resampler.process(pcm_stereo)
                     if len(pcm_stereo) == 0:
                         return (None, pyaudio.paContinue)
+
+                # Mirror Windows Master Volume / Mute onto loopback PCM with smooth ramp (zero clicks)
+                pcm_stereo, applied_gain = apply_gain_ramp_stereo(pcm_stereo, applied_gain, self._pc_volume_gain)
 
                 # Periodic volume logging so user knows audio is actively captured
                 now = time.time()
@@ -604,17 +875,31 @@ class PcToPhoneSpeakerTransmitter:
         stream.start_stream()
 
         try:
+            poll_tick = 0
+            last_logged_pct = round(cur_scalar * 100)
             while self.running and stream.is_active():
-                time.sleep(1.0)
-                # Seamlessly re-attach if user switches Windows default output device
-                try:
-                    cur_def = p.get_default_wasapi_loopback()
-                    if cur_def and cur_def['index'] != loopback_dev['index']:
-                        print(f"[*] Windows Sound Output changed to: '{cur_def['name']}'. Re-attaching capture...", flush=True)
-                        break
-                except Exception:
-                    pass
+                time.sleep(0.05)
+                gain, scalar, muted = vol_reader.read_volume()
+                self._pc_volume_gain = gain
+                pct = round(scalar * 100)
+                if muted != last_logged_mute or abs(pct - last_logged_pct) >= 5:
+                    last_logged_pct = pct
+                    last_logged_mute = muted
+                    print(f"[SPEAKER VOLUME SYNC] Windows Volume: {pct}% (muted={muted}, gain={gain:.3f})", flush=True)
+
+                poll_tick += 1
+                if poll_tick >= 20:
+                    poll_tick = 0
+                    # Seamlessly re-attach if user switches Windows default output device
+                    try:
+                        cur_def = p.get_default_wasapi_loopback()
+                        if cur_def and cur_def['index'] != loopback_dev['index']:
+                            print(f"[*] Windows Sound Output changed to: '{cur_def['name']}'. Re-attaching capture...", flush=True)
+                            break
+                    except Exception:
+                        pass
         finally:
+            vol_reader.close()
             try:
                 stream.stop_stream()
                 stream.close()
@@ -627,15 +912,23 @@ class PcToPhoneSpeakerTransmitter:
             name = dev['name'].lower()
             if dev['max_input_channels'] > 0 and 'loopback' in name and not any(k in name for k in ['cable', 'virtual', 'vb-audio', 'dasmo', '{769552b1', '{b1d118cd', 'line in', 'stereo mix']):
                 loopback_dev = i
+                self.current_device_name = dev['name']
                 break
 
+        vol_reader = WindowsEndpointVolumeReader(self.current_device_name)
+        cur_gain, _, _ = vol_reader.read_volume()
+        self._pc_volume_gain = cur_gain
+        applied_gain = cur_gain
+
         def audio_callback(indata, frames, time_info, status):
+            nonlocal applied_gain
             if not self.running:
                 return
             if indata.shape[1] >= 2:
                 stereo_float = indata[:, :2]
             else:
                 stereo_float = np.column_stack((indata[:, 0], indata[:, 0]))
+            stereo_float, applied_gain = apply_gain_ramp_stereo(stereo_float, applied_gain, self._pc_volume_gain)
             pcm_stereo = (np.clip(stereo_float, -1.0, 1.0) * 32767).astype(np.int16)
             pcm_bytes = pcm_stereo.tobytes()
             while self.audio_queue.qsize() >= 25:
@@ -658,10 +951,15 @@ class PcToPhoneSpeakerTransmitter:
         if loopback_dev is not None:
             stream_kwargs['device'] = loopback_dev
 
-        with sd.InputStream(**stream_kwargs):
-            print("[SUCCESS] PC Audio is streaming to Mobile Phone Speaker (sounddevice)!", flush=True)
-            while self.running:
-                time.sleep(0.5)
+        try:
+            with sd.InputStream(**stream_kwargs):
+                print("[SUCCESS] PC Audio is streaming to Mobile Phone Speaker (sounddevice)!", flush=True)
+                while self.running:
+                    time.sleep(0.05)
+                    gain, _, _ = vol_reader.read_volume()
+                    self._pc_volume_gain = gain
+        finally:
+            vol_reader.close()
 
 
 # --- 2. Phone Microphone -> PC (Receiver & Virtual Cable Injector) ---

@@ -62,6 +62,12 @@ class CyberAudioEngine(private val context: Context) {
     @Volatile
     private var currentRouting: AudioRouting = AudioRouting.AUTO
     @Volatile
+    private var preferHiFiSpeakerMode: Boolean = true
+    @Volatile
+    private var isSpeakerPlaybackActive: Boolean = false
+    @Volatile
+    private var lastSpeakerVolume: Float = 0.85f
+    @Volatile
     private var preferredInputDevice: AudioDeviceInfo? = null
     @Volatile
     private var preferredInputId: Int = -1
@@ -133,8 +139,10 @@ class CyberAudioEngine(private val context: Context) {
                 }
                 val bt = devices.firstOrNull {
                     it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+                } ?: devices.firstOrNull {
                     it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
                 }
 
                 if (wired != null) {
@@ -164,39 +172,110 @@ class CyberAudioEngine(private val context: Context) {
                 _connectedAudioDeviceName.value = if (isWiredOn) "Wired Headphones" else if (isBtOn) "Bluetooth Headset" else "Phone Speaker"
             }
 
-            val wasBtMic = isUsingBtMic
-            val prevInputId = preferredInputId
-            selectPreferredInputDevice(audioManager)
-
-            if (currentRouting == AudioRouting.AUTO && !isUsingBtMic) {
-                applyAudioRouting(AudioRouting.AUTO)
-            }
-
-            if (isMicCapturing() && preferredInputId != prevInputId) {
-                if (wasBtMic != isUsingBtMic) {
-                    val scope = activeScope
-                    if (scope != null) {
-                        Log.i("CyberAudioEngine", "Switching mic profile (BT=$isUsingBtMic) -> ${_activeMicDeviceName.value}")
-                        stopMicCapture()
-                        startMicCapture(
-                            scope = scope,
-                            enableNoiseSuppression = activeUseNoiseSuppression,
-                            enableEchoCancellation = activeUseEchoCancel,
-                            onPcmChunk = activeOnPcmChunk
-                        )
-                    }
-                } else {
-                    try {
-                        preferredInputDevice?.let { dev ->
-                            audioRecord?.setPreferredDevice(dev)
-                            Log.i("CyberAudioEngine", "Hot-switched AudioRecord preferredDevice -> ${_activeMicDeviceName.value}")
-                        }
-                    } catch (_: Exception) {}
-                }
-            }
+            syncInputRoutingAndCapture(audioManager)
         } catch (e: Exception) {
             Log.w("CyberAudioEngine", "Failed to update connected devices", e)
         }
+    }
+
+    internal enum class InputDeviceChoice {
+        WIRED_HEADSET,
+        USB_HEADSET,
+        BLUETOOTH_SCO,
+        BUILTIN_MIC
+    }
+
+    internal fun shouldPreserveHiFiMedia(
+        preferHiFi: Boolean,
+        routing: AudioRouting,
+        outputDeviceTypes: IntArray
+    ): Boolean {
+        if (!preferHiFi || routing == AudioRouting.EARPIECE) return false
+        if (routing == AudioRouting.AUTO) {
+            return true
+        }
+        return outputDeviceTypes.any {
+            it == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && it == AudioDeviceInfo.TYPE_BLE_SPEAKER) ||
+                it == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                it == AudioDeviceInfo.TYPE_USB_DEVICE
+        }
+    }
+
+    internal fun resolveInputDeviceChoice(
+        hasWired: Boolean,
+        hasUsb: Boolean,
+        hasBtSco: Boolean,
+        preferHiFiMedia: Boolean
+    ): InputDeviceChoice {
+        return when {
+            hasWired -> InputDeviceChoice.WIRED_HEADSET
+            hasUsb -> InputDeviceChoice.USB_HEADSET
+            hasBtSco && !preferHiFiMedia -> InputDeviceChoice.BLUETOOTH_SCO
+            else -> InputDeviceChoice.BUILTIN_MIC
+        }
+    }
+
+    private fun syncInputRoutingAndCapture(audioManager: AudioManager) {
+        val wasBtMic = isUsingBtMic
+        val prevInputId = preferredInputId
+        selectPreferredInputDevice(audioManager)
+
+        if (wasBtMic && !isUsingBtMic) {
+            deactivateBluetoothMic(audioManager)
+        }
+        if (currentRouting == AudioRouting.AUTO && !isUsingBtMic) {
+            applyAudioRouting(AudioRouting.AUTO)
+        }
+        if (isMicCapturing() && (wasBtMic != isUsingBtMic || preferredInputId != prevInputId)) {
+            restartMicCaptureWithCurrentDevice(wasBtMic)
+        }
+    }
+
+    fun setSpeakerPlaybackPreferred(enabled: Boolean) {
+        preferHiFiSpeakerMode = enabled
+        try {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            syncInputRoutingAndCapture(audioManager)
+        } catch (e: Exception) {
+            Log.w("CyberAudioEngine", "Failed to update speaker playback preference", e)
+        }
+    }
+
+    private fun restartMicCaptureWithCurrentDevice(wasBtMic: Boolean) {
+        if (wasBtMic != isUsingBtMic) {
+            val scope = activeScope ?: return
+            Log.i("CyberAudioEngine", "Switching mic profile (BT=$isUsingBtMic) -> ${_activeMicDeviceName.value}")
+            stopMicCapture()
+            startMicCapture(
+                scope = scope,
+                enableNoiseSuppression = activeUseNoiseSuppression,
+                enableEchoCancellation = activeUseEchoCancel,
+                onPcmChunk = activeOnPcmChunk
+            )
+        } else {
+            try {
+                preferredInputDevice?.let { dev ->
+                    audioRecord?.setPreferredDevice(dev)
+                    Log.i("CyberAudioEngine", "Hot-switched AudioRecord preferredDevice -> ${_activeMicDeviceName.value}")
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun isHiFiMediaActive(audioManager: AudioManager): Boolean {
+        val outputTypes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }.toIntArray()
+        } else {
+            IntArray(0)
+        }
+        return shouldPreserveHiFiMedia(
+            preferHiFi = isSpeakerPlaybackActive || preferHiFiSpeakerMode,
+            routing = currentRouting,
+            outputDeviceTypes = outputTypes
+        )
     }
 
     private fun selectPreferredInputDevice(audioManager: AudioManager) {
@@ -215,37 +294,44 @@ class CyberAudioEngine(private val context: Context) {
                     (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !it.address.contains("back", ignoreCase = true))
             } ?: inputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
 
-            when {
-                wired != null -> {
-                    preferredInputDevice = wired
-                    preferredInputId = wired.id
+            // Preserve Hi-Fi Stereo A2DP media output whenever PC -> Phone speaker audio is active;
+            // using Bluetooth HFP/SCO mic locks headphones into low-bandwidth mono phone-call mode.
+            val preserveHiFi = isHiFiMediaActive(audioManager)
+            val choice = resolveInputDeviceChoice(
+                hasWired = wired != null,
+                hasUsb = usb != null,
+                hasBtSco = bt != null,
+                preferHiFiMedia = preserveHiFi && builtin != null
+            )
+
+            when (choice) {
+                InputDeviceChoice.WIRED_HEADSET -> {
+                    val dev = wired!!
+                    preferredInputDevice = dev
+                    preferredInputId = dev.id
                     isUsingBtMic = false
-                    val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) wired.productName?.toString()?.takeIf { it.isNotBlank() } else null
+                    val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) dev.productName?.toString()?.takeIf { it.isNotBlank() } else null
                     _activeMicDeviceName.value = name ?: "Wired Headset Mic"
                 }
-                usb != null -> {
-                    preferredInputDevice = usb
-                    preferredInputId = usb.id
+                InputDeviceChoice.USB_HEADSET -> {
+                    val dev = usb!!
+                    preferredInputDevice = dev
+                    preferredInputId = dev.id
                     isUsingBtMic = false
-                    val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) usb.productName?.toString()?.takeIf { it.isNotBlank() } else null
+                    val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) dev.productName?.toString()?.takeIf { it.isNotBlank() } else null
                     _activeMicDeviceName.value = name ?: "USB Headset Mic"
                 }
-                bt != null -> {
-                    preferredInputDevice = bt
-                    preferredInputId = bt.id
+                InputDeviceChoice.BLUETOOTH_SCO -> {
+                    val dev = bt!!
+                    preferredInputDevice = dev
+                    preferredInputId = dev.id
                     isUsingBtMic = true
-                    val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) bt.productName?.toString()?.takeIf { it.isNotBlank() } else null
+                    val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) dev.productName?.toString()?.takeIf { it.isNotBlank() } else null
                     _activeMicDeviceName.value = name ?: "Bluetooth Headset Mic"
                 }
-                builtin != null -> {
+                InputDeviceChoice.BUILTIN_MIC -> {
                     preferredInputDevice = builtin
-                    preferredInputId = builtin.id
-                    isUsingBtMic = false
-                    _activeMicDeviceName.value = "Phone Mic"
-                }
-                else -> {
-                    preferredInputDevice = null
-                    preferredInputId = -1
+                    preferredInputId = builtin?.id ?: -1
                     isUsingBtMic = false
                     _activeMicDeviceName.value = "Phone Mic"
                 }
@@ -318,8 +404,10 @@ class CyberAudioEngine(private val context: Context) {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (audioManager != null) {
             selectPreferredInputDevice(audioManager)
-            if (isUsingBtMic) {
+            if (isUsingBtMic && !isHiFiMediaActive(audioManager)) {
                 activateBluetoothMicIfNeeded(audioManager)
+            } else if (currentRouting != AudioRouting.EARPIECE) {
+                deactivateBluetoothMic(audioManager)
             }
         }
 
@@ -553,8 +641,17 @@ class CyberAudioEngine(private val context: Context) {
     fun initSpeakerPlayback(routing: AudioRouting = AudioRouting.AUTO, volume: Float = 1.0f) {
         try {
             currentRouting = routing
+            isSpeakerPlaybackActive = true
+            preferHiFiSpeakerMode = true
+            lastSpeakerVolume = volume.coerceIn(0f, 1f)
+
+            val audioManagerForMic = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (audioManagerForMic != null) {
+                syncInputRoutingAndCapture(audioManagerForMic)
+            }
+
             if (audioTrack != null && audioTrack?.state == AudioTrack.STATE_INITIALIZED) {
-                setSpeakerVolume(volume)
+                setSpeakerVolume(lastSpeakerVolume)
                 setAudioRouting(routing)
                 return
             }
@@ -647,8 +744,9 @@ class CyberAudioEngine(private val context: Context) {
     }
 
     fun setSpeakerVolume(volume: Float) {
+        lastSpeakerVolume = volume.coerceIn(0f, 1f)
         try {
-            audioTrack?.setVolume(volume.coerceIn(0f, 1f))
+            audioTrack?.setVolume(lastSpeakerVolume)
         } catch (e: Exception) {
             Log.w("CyberAudioEngine", "Failed to set speaker volume", e)
         }
@@ -656,6 +754,12 @@ class CyberAudioEngine(private val context: Context) {
 
     fun setAudioRouting(routing: AudioRouting) {
         currentRouting = routing
+        try {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (audioManager != null) {
+                syncInputRoutingAndCapture(audioManager)
+            }
+        } catch (_: Exception) {}
         applyAudioRouting(routing)
     }
 
@@ -664,11 +768,12 @@ class CyberAudioEngine(private val context: Context) {
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             when (routing) {
                 AudioRouting.AUTO -> {
-                    if (isUsingBtMic && isMicCapturing()) {
+                    if (isUsingBtMic && isMicCapturing() && !isHiFiMediaActive(audioManager)) {
                         activateBluetoothMicIfNeeded(audioManager)
                         Log.i("CyberAudioEngine", "[AUTO] Keeping Bluetooth headset mic active")
                     } else {
-                        // MODE_NORMAL guarantees pristine Hi-Fi audio through wired/BT headphones or phone speaker
+                        // MODE_NORMAL + clearing SCO guarantees pristine Hi-Fi Stereo A2DP / wired playback instead of phone-call HFP
+                        deactivateBluetoothMic(audioManager)
                         audioManager.mode = AudioManager.MODE_NORMAL
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             audioManager.clearCommunicationDevice()
@@ -771,7 +876,7 @@ class CyberAudioEngine(private val context: Context) {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
 
             if (audioTrack == null || audioTrack?.state != AudioTrack.STATE_INITIALIZED) {
-                initSpeakerPlayback(currentRouting, 1.0f)
+                initSpeakerPlayback(currentRouting, lastSpeakerVolume)
             }
 
             var needsFadeIn = true
@@ -919,6 +1024,7 @@ class CyberAudioEngine(private val context: Context) {
     }
 
     fun stopSpeakerPlayback() {
+        isSpeakerPlaybackActive = false
         isSpeakerWorkerRunning = false
         isBuffering = true
         needTrimFade = false
@@ -932,10 +1038,9 @@ class CyberAudioEngine(private val context: Context) {
 
         try {
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                audioManager?.clearCommunicationDevice()
+            if (audioManager != null) {
+                deactivateBluetoothMic(audioManager)
             }
-            audioManager?.mode = AudioManager.MODE_NORMAL
             audioTrack?.stop()
             audioTrack?.release()
         } catch (_: Exception) {}

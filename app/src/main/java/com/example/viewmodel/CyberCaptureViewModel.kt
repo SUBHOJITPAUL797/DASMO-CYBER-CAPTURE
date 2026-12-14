@@ -364,6 +364,7 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
         if (_isStreamingActive.value) {
             cameraManager?.setStreamingEnabled(currentLifecycleOwner, currentPreviewView, mode.cameraEnabled)
             if (mode.micEnabled && !prevMode.micEnabled) {
+                audioEngine.setSpeakerPlaybackPreferred(_config.value.isSpeakerEnabled)
                 audioEngine.setGain(_config.value.micGain)
                 audioEngine.setMuted(_config.value.isMicMuted)
                 audioEngine.startMicCapture(
@@ -396,8 +397,9 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
         ensureServerStarted()
         cameraManager?.setStreamingEnabled(currentLifecycleOwner, currentPreviewView, mode.cameraEnabled)
 
-        // 2. Start Audio Engine ONLY when mic mode is active (pure near-field mic + automatic external headset mic routing)
+        // 2. Start Audio Engine ONLY when mic mode is active (pure near-field mic + Hi-Fi A2DP headphone preservation)
         if (mode.micEnabled) {
+            audioEngine.setSpeakerPlaybackPreferred(_config.value.isSpeakerEnabled)
             audioEngine.setGain(_config.value.micGain)
             audioEngine.setMuted(_config.value.isMicMuted)
             audioEngine.startMicCapture(
@@ -577,6 +579,7 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
     fun toggleSpeakerOutput() {
         val newSpeaker = !_config.value.isSpeakerEnabled
         _config.value = _config.value.copy(isSpeakerEnabled = newSpeaker)
+        audioEngine.setSpeakerPlaybackPreferred(newSpeaker)
         if (newSpeaker && _isStreamingActive.value) {
             audioEngine.initSpeakerPlayback(_config.value.audioRouting, _config.value.speakerVolume)
         } else {

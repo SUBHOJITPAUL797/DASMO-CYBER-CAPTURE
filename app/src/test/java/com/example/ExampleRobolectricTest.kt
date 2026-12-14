@@ -68,4 +68,54 @@ class ExampleRobolectricTest {
     assertEquals(1920, expanded!!.size)
     engine.release()
   }
+
+  @Test
+  fun `bluetooth headphones preserve Hi-Fi A2DP media mode instead of HFP call mode when speaker active`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val engine = com.example.audio.CyberAudioEngine(context)
+
+    // When PC -> Phone Speaker audio is enabled in AUTO routing with BT A2DP headphones connected,
+    // Hi-Fi media must be preserved and BT SCO must NOT be chosen (which would force mono call audio).
+    val preserveInAutoWithA2dp = engine.shouldPreserveHiFiMedia(
+      preferHiFi = true,
+      routing = com.example.model.AudioRouting.AUTO,
+      outputDeviceTypes = intArrayOf(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+    )
+    assertEquals(true, preserveInAutoWithA2dp)
+
+    val choiceWithSpeakerOn = engine.resolveInputDeviceChoice(
+      hasWired = false,
+      hasUsb = false,
+      hasBtSco = true,
+      preferHiFiMedia = preserveInAutoWithA2dp
+    )
+    assertEquals(com.example.audio.CyberAudioEngine.InputDeviceChoice.BUILTIN_MIC, choiceWithSpeakerOn)
+
+    // Wired headset mics never degrade output to HFP call mode so they remain preferred even when Speaker is ON
+    val choiceWired = engine.resolveInputDeviceChoice(
+      hasWired = true,
+      hasUsb = false,
+      hasBtSco = true,
+      preferHiFiMedia = preserveInAutoWithA2dp
+    )
+    assertEquals(com.example.audio.CyberAudioEngine.InputDeviceChoice.WIRED_HEADSET, choiceWired)
+
+    // When user turns Speaker OFF (no PC -> Phone media playback), BT SCO mic can be used cleanly
+    val preserveWhenSpeakerOff = engine.shouldPreserveHiFiMedia(
+      preferHiFi = false,
+      routing = com.example.model.AudioRouting.AUTO,
+      outputDeviceTypes = intArrayOf(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+    )
+    assertEquals(false, preserveWhenSpeakerOff)
+
+    val choiceWithSpeakerOff = engine.resolveInputDeviceChoice(
+      hasWired = false,
+      hasUsb = false,
+      hasBtSco = true,
+      preferHiFiMedia = preserveWhenSpeakerOff
+    )
+    assertEquals(com.example.audio.CyberAudioEngine.InputDeviceChoice.BLUETOOTH_SCO, choiceWithSpeakerOff)
+
+    engine.release()
+  }
 }
