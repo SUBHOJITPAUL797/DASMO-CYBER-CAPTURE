@@ -139,6 +139,32 @@ def extract_latest_jpeg_from_buffer(buf: bytes):
         search_pos = end + 2
 
 
+def fit_frame_preserve_aspect(frame: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
+    """Resizes frame to (target_w, target_h), letterboxing/pillarboxing when aspect ratio differs (e.g. portrait phone screen)."""
+    fh, fw = frame.shape[:2]
+    if fw == target_w and fh == target_h:
+        return frame
+    if fw <= 0 or fh <= 0 or target_w <= 0 or target_h <= 0:
+        return frame
+
+    src_aspect = fw / float(fh)
+    dst_aspect = target_w / float(target_h)
+    if abs(src_aspect - dst_aspect) / dst_aspect <= 0.08:
+        return cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+
+    scale = min(target_w / float(fw), target_h / float(fh))
+    new_w = max(2, min(target_w, int(round(fw * scale))))
+    new_h = max(2, min(target_h, int(round(fh * scale))))
+    interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+    resized = cv2.resize(frame, (new_w, new_h), interpolation=interp)
+
+    canvas = np.zeros((target_h, target_w, 3), dtype=frame.dtype)
+    off_x = (target_w - new_w) // 2
+    off_y = (target_h - new_h) // 2
+    canvas[off_y:off_y + new_h, off_x:off_x + new_w] = resized
+    return canvas
+
+
 class AIBgSegmenter:
     """High-Definition Studio Matting & AI Segmentation Engine for Portal Live Photos & Virtual Webcam."""
     def __init__(self, initial_mode="raw", initial_color=(255, 255, 255)):
@@ -568,7 +594,7 @@ def run_virtual_camera():
 
             if frozen is not None:
                 if frozen.shape[1] != target_w or frozen.shape[0] != target_h:
-                    frozen = cv2.resize(frozen, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+                    frozen = fit_frame_preserve_aspect(frozen, target_w, target_h)
                 cam_instance.send(frozen)
                 cam_instance.sleep_until_next_frame()
                 continue
@@ -576,7 +602,7 @@ def run_virtual_camera():
             r, f = grabber.read()
             if r and f is not None:
                 if f.shape[1] != target_w or f.shape[0] != target_h:
-                    f = cv2.resize(f, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+                    f = fit_frame_preserve_aspect(f, target_w, target_h)
 
                 ai_segmenter.update_raw_frame(f)
                 f = ai_segmenter.apply_background(f)

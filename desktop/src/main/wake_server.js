@@ -172,7 +172,7 @@ class WakeServer extends EventEmitter {
                 this._handleWake(phoneIp, port, phoneName, 'HTTP', {
                     streamMode,
                     isCameraEnabled: streamMode !== 'MIC_ONLY',
-                    isMicEnabled: streamMode !== 'CAMERA_ONLY'
+                    isMicEnabled: streamMode === 'CAMERA_MIC' || streamMode === 'MIC_ONLY'
                 });
             }
 

@@ -1,7 +1,12 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.media.projection.MediaProjectionManager
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -99,6 +104,28 @@ fun CyberDashboardScreen(
             Manifest.permission.RECORD_AUDIO
         )
     )
+
+    val screenCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            viewModel.startScreenShareWithConsent(result.resultCode, data)
+        } else {
+            viewModel.onScreenShareConsentCancelled()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.screenCaptureConsentRequest.collect {
+            try {
+                val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                screenCaptureLauncher.launch(mgr.createScreenCaptureIntent())
+            } catch (_: Exception) {
+                Toast.makeText(context, "Screen capture is unavailable on this device", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     LaunchedEffect(toastMsg) {
         toastMsg?.let {

@@ -46,6 +46,32 @@ class ExampleUnitTest {
     val micOnly = com.example.model.StreamMode.MIC_ONLY
     assertFalse(micOnly.cameraEnabled)
     assertTrue(micOnly.micEnabled)
+    assertFalse(micOnly.screenEnabled)
+    assertFalse(micOnly.videoEnabled)
+
+    val screenShare = com.example.model.StreamMode.SCREEN_SHARE
+    assertFalse(screenShare.cameraEnabled)
+    assertFalse(screenShare.micEnabled)
+    assertTrue(screenShare.screenEnabled)
+    assertTrue(screenShare.videoEnabled)
+  }
+
+  @Test
+  fun `test CyberScreenCaptureManager scales portrait and landscape evenly without upscaling`() {
+    val portrait = com.example.screen.CyberScreenCaptureManager.computeScaledScreenSize(1080, 2340, 1280)
+    assertEquals(0, portrait.first % 2)
+    assertEquals(0, portrait.second % 2)
+    assertTrue(portrait.second <= 1280)
+    assertTrue(portrait.first in 588..592)
+
+    val landscape = com.example.screen.CyberScreenCaptureManager.computeScaledScreenSize(2340, 1080, 1280)
+    assertEquals(0, landscape.first % 2)
+    assertEquals(0, landscape.second % 2)
+    assertTrue(landscape.first <= 1280)
+    assertTrue(landscape.second in 588..592)
+
+    val small = com.example.screen.CyberScreenCaptureManager.computeScaledScreenSize(640, 360, 1280)
+    assertEquals(640 to 360, small)
   }
 
   @Test

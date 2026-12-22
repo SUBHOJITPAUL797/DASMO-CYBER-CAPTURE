@@ -25,14 +25,18 @@ import com.example.network.CyberNsdBroadcaster
 import com.example.network.CyberStreamServer
 import com.example.network.CyberWakeClient
 import com.example.network.NetworkUtils
+import com.example.screen.CyberScreenCaptureManager
 import com.example.service.DasmoCaptureService
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
@@ -72,9 +76,28 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
     private val _frozenFrameBitmap = MutableStateFlow<Bitmap?>(null)
     val frozenFrameBitmap: StateFlow<Bitmap?> = _frozenFrameBitmap.asStateFlow()
 
+    private val _screenCaptureConsentRequest = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val screenCaptureConsentRequest: SharedFlow<Unit> = _screenCaptureConsentRequest.asSharedFlow()
+
     private var downloadJob: Job? = null
 
     private var cameraManager: CyberCameraManager? = null
+    private val screenCaptureManager = CyberScreenCaptureManager(
+        context = application,
+        onFrameEncoded = { frameBytes ->
+            if (_isStreamingActive.value && _config.value.streamMode.screenEnabled) {
+                streamServer?.updateFrame(frameBytes)
+            }
+        },
+        onProjectionStoppedBySystem = {
+            viewModelScope.launch(Dispatchers.Main) {
+                if (_isStreamingActive.value && _config.value.streamMode.screenEnabled) {
+                    _toastMessage.value = "Screen share stopped"
+                    stopCapture()
+                }
+            }
+        }
+    )
     private var audioEngine = CyberAudioEngine(application)
     private var streamServer: CyberStreamServer? = null
     private var nsdBroadcaster = CyberNsdBroadcaster(application)
@@ -93,6 +116,28 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
         DasmoCaptureService.onStopRequested = {
             viewModelScope.launch(Dispatchers.Main) {
                 stopCapture()
+            }
+        }
+        DasmoCaptureService.onMediaProjectionReady = { projection ->
+            viewModelScope.launch(Dispatchers.Main) {
+                if (_isStreamingActive.value && _config.value.streamMode.screenEnabled) {
+                    screenCaptureManager.start(
+                        projection = projection,
+                        resolution = _config.value.resolution,
+                        quality = _config.value.jpegQuality.coerceAtLeast(82)
+                    )
+                    _toastMessage.value = "Screen Share Active · Open Gallery or any app"
+                } else {
+                    try { projection.stop() } catch (_: Exception) {}
+                }
+            }
+        }
+        DasmoCaptureService.onScreenShareFailed = { reason ->
+            viewModelScope.launch(Dispatchers.Main) {
+                _toastMessage.value = reason
+                if (_config.value.streamMode.screenEnabled && !screenCaptureManager.isCapturing()) {
+                    stopCapture()
+                }
             }
         }
 
@@ -240,7 +285,8 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
                     put("manufacturer", android.os.Build.MANUFACTURER)
                     put("is_streaming", _isStreamingActive.value)
                     put("stream_mode", cfg.streamMode.name)
-                    put("is_camera_enabled", cfg.streamMode.cameraEnabled)
+                    put("is_camera_enabled", cfg.streamMode.videoEnabled)
+                    put("is_screen_enabled", cfg.streamMode.screenEnabled)
                     put("is_mic_enabled", cfg.streamMode.micEnabled)
                     put("fps", stats.fps)
                     put("mic_db", stats.micLevelDb)
@@ -351,10 +397,24 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
     fun setStreamMode(mode: StreamMode) {
         if (_config.value.streamMode == mode) return
         val prevMode = _config.value.streamMode
+
+        // Switching to Screen Share while actively streaming requires fresh MediaProjection consent
+        if (mode.screenEnabled && _isStreamingActive.value && !screenCaptureManager.isCapturing()) {
+            _toastMessage.value = "Approve screen share on your phone"
+            _screenCaptureConsentRequest.tryEmit(Unit)
+            return
+        }
+
+        if (prevMode.screenEnabled && !mode.screenEnabled) {
+            screenCaptureManager.stop()
+        }
+
         _config.value = _config.value.copy(
             streamMode = mode,
-            isTorchOn = if (mode.cameraEnabled) _config.value.isTorchOn else false
+            isTorchOn = if (mode.cameraEnabled) _config.value.isTorchOn else false,
+            isVideoPaused = false
         )
+        _frozenFrameBitmap.value = null
 
         val owner = currentLifecycleOwner
         if (owner != null) {
@@ -379,18 +439,100 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
                 audioEngine.stopMicCapture()
                 audioEngine.stopSpeakerPlayback()
             }
+            // Downgrade foreground service off mediaProjection when returning to Cam/Mic
+            if (prevMode.screenEnabled && !mode.screenEnabled) {
+                startStreamForegroundService(mode)
+            }
             triggerDesktopWake()
         }
         _toastMessage.value = "Mode: ${mode.label}"
     }
 
-    fun startCapture() {
-        if (_isStreamingActive.value) return
+    fun requestScreenShareConsent() {
+        _screenCaptureConsentRequest.tryEmit(Unit)
+    }
 
+    fun onScreenShareConsentCancelled() {
+        _toastMessage.value = "Screen share permission cancelled"
+    }
+
+    fun startScreenShareWithConsent(resultCode: Int, data: Intent) {
         val app = getApplication<Application>()
         updateNetworkInfo()
 
+        val wasStreaming = _isStreamingActive.value
+        _config.value = _config.value.copy(
+            streamMode = StreamMode.SCREEN_SHARE,
+            isTorchOn = false,
+            isVideoPaused = false
+        )
+        _frozenFrameBitmap.value = null
+        _isStreamingActive.value = true
+
+        // Stop CameraX & audio hardware so Gallery/other apps have zero locks and battery stays cool
+        currentLifecycleOwner?.let { owner ->
+            cameraManager?.updateConfig(owner, currentPreviewView, _config.value)
+        }
+        cameraManager?.setStreamingEnabled(currentLifecycleOwner, currentPreviewView, false)
+        audioEngine.stopMicCapture()
+        audioEngine.stopSpeakerPlayback()
+
+        ensureServerStarted()
+        if (_config.value.mDnsDiscoveryEnabled) {
+            nsdBroadcaster.startBroadcasting(_config.value.serverPort)
+        }
+
+        if (!wasStreaming) {
+            sessionStartTime = System.currentTimeMillis()
+        }
+        startTelemetryLoop()
+
+        // Must promote DasmoCaptureService to FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION before getMediaProjection()
+        try {
+            val serviceIntent = Intent(app, DasmoCaptureService::class.java).apply {
+                action = DasmoCaptureService.ACTION_START_SCREEN_SHARE
+                putExtra(DasmoCaptureService.EXTRA_PROJECTION_RESULT_CODE, resultCode)
+                putExtra(DasmoCaptureService.EXTRA_PROJECTION_DATA, data)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                app.startForegroundService(serviceIntent)
+            } else {
+                app.startService(serviceIntent)
+            }
+        } catch (e: Exception) {
+            _toastMessage.value = "Could not start screen share service"
+            stopCapture()
+            return
+        }
+
+        triggerDesktopWake()
+    }
+
+    private fun startStreamForegroundService(mode: StreamMode) {
+        val app = getApplication<Application>()
+        try {
+            val serviceIntent = Intent(app, DasmoCaptureService::class.java).apply {
+                putExtra(DasmoCaptureService.EXTRA_INCLUDE_CAMERA, mode.cameraEnabled)
+                putExtra(DasmoCaptureService.EXTRA_INCLUDE_MIC, mode.micEnabled)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                app.startForegroundService(serviceIntent)
+            } else {
+                app.startService(serviceIntent)
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun startCapture() {
+        if (_isStreamingActive.value) return
+
         val mode = _config.value.streamMode
+        if (mode.screenEnabled) {
+            _screenCaptureConsentRequest.tryEmit(Unit)
+            return
+        }
+
+        updateNetworkInfo()
         _isStreamingActive.value = true
 
         // 1. Start Stream Server & enable CameraX frame analysis ONLY when camera mode is active
@@ -421,14 +563,7 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
         }
 
         // 4. Start Foreground Service (WakeLock + WifiLock kept only while actively streaming)
-        try {
-            val serviceIntent = Intent(app, DasmoCaptureService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                app.startForegroundService(serviceIntent)
-            } else {
-                app.startService(serviceIntent)
-            }
-        } catch (_: Exception) {}
+        startStreamForegroundService(mode)
 
         sessionStartTime = System.currentTimeMillis()
         startTelemetryLoop()
@@ -445,6 +580,7 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
         telemetryJob?.cancel()
         telemetryJob = null
 
+        screenCaptureManager.stop()
         cameraManager?.setStreamingEnabled(currentLifecycleOwner, currentPreviewView, false)
         audioEngine.stopMicCapture()
         audioEngine.stopSpeakerPlayback()
@@ -483,9 +619,12 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
                 val (battPct, battTemp) = NetworkUtils.getBatteryInfo(app)
                 val ip = NetworkUtils.getLocalIpAddress(app)
                 val ssid = NetworkUtils.getWifiSsid(app)
-                val fps = if (_config.value.streamMode.cameraEnabled && !_config.value.isVideoPaused) {
-                    cameraManager?.measuredFps?.value ?: 0f
-                } else 0f
+                val fps = when {
+                    _config.value.isVideoPaused -> 0f
+                    _config.value.streamMode.screenEnabled -> screenCaptureManager.measuredFps.value
+                    _config.value.streamMode.cameraEnabled -> cameraManager?.measuredFps?.value ?: 0f
+                    else -> 0f
+                }
                 val kbps = streamServer?.bitrateKbpsFlow?.value ?: 0
                 val clients = streamServer?.connectedClientsFlow?.value ?: 0
                 val micDb = if (_config.value.streamMode.micEnabled) audioEngine.micDbLevel.value else -60f
@@ -549,6 +688,7 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
     fun setResolution(resolution: StreamResolution) {
         _config.value = _config.value.copy(resolution = resolution)
         _stats.value = _stats.value.copy(resolutionLabel = resolution.label)
+        screenCaptureManager.updateResolution(resolution, _config.value.jpegQuality.coerceAtLeast(82))
         rebindCamera()
     }
 
@@ -605,11 +745,16 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
         val newPaused = !_config.value.isVideoPaused
         _config.value = _config.value.copy(isVideoPaused = newPaused)
         if (newPaused) {
-            _frozenFrameBitmap.value = currentPreviewView?.bitmap ?: cameraManager?.getLastRealBitmap()
+            _frozenFrameBitmap.value = if (_config.value.streamMode.screenEnabled) {
+                screenCaptureManager.getLastRealBitmap()
+            } else {
+                currentPreviewView?.bitmap ?: cameraManager?.getLastRealBitmap()
+            }
         } else {
             _frozenFrameBitmap.value = null
         }
         cameraManager?.setVideoPaused(newPaused)
+        screenCaptureManager.setPaused(newPaused)
         _toastMessage.value = if (newPaused) "Video Stream Paused (Frame Frozen)" else "Video Stream Resumed (Live)"
     }
 
@@ -630,11 +775,16 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
                         if (_config.value.isVideoPaused != pause) {
                             _config.value = _config.value.copy(isVideoPaused = pause)
                             if (pause) {
-                                _frozenFrameBitmap.value = currentPreviewView?.bitmap ?: cameraManager?.getLastRealBitmap()
+                                _frozenFrameBitmap.value = if (_config.value.streamMode.screenEnabled) {
+                                    screenCaptureManager.getLastRealBitmap()
+                                } else {
+                                    currentPreviewView?.bitmap ?: cameraManager?.getLastRealBitmap()
+                                }
                             } else {
                                 _frozenFrameBitmap.value = null
                             }
                             cameraManager?.setVideoPaused(pause)
+                            screenCaptureManager.setPaused(pause)
                         }
                     } else {
                         toggleVideoPause()
@@ -703,6 +853,7 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
                         val parsed = when (value.trim().uppercase()) {
                             "CAMERA_ONLY", "CAM_ONLY", "VIDEO_ONLY" -> StreamMode.CAMERA_ONLY
                             "MIC_ONLY", "AUDIO_ONLY" -> StreamMode.MIC_ONLY
+                            "SCREEN_SHARE", "SCREEN", "SCREEN_ONLY", "MIRROR" -> StreamMode.SCREEN_SHARE
                             else -> StreamMode.CAMERA_MIC
                         }
                         setStreamMode(parsed)
@@ -790,6 +941,8 @@ class CyberCaptureViewModel(application: Application) : AndroidViewModel(applica
 
     override fun onCleared() {
         DasmoCaptureService.onStopRequested = null
+        DasmoCaptureService.onMediaProjectionReady = null
+        DasmoCaptureService.onScreenShareFailed = null
         stopCapture()
         streamServer?.stop()
         streamServer = null

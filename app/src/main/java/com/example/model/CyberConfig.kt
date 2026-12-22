@@ -33,11 +33,16 @@ enum class AudioRouting(val label: String) {
 enum class StreamMode(
     val label: String,
     val cameraEnabled: Boolean,
-    val micEnabled: Boolean
+    val micEnabled: Boolean,
+    val screenEnabled: Boolean = false
 ) {
-    CAMERA_MIC("Cam + Mic", true, true),
-    CAMERA_ONLY("Cam Only", true, false),
-    MIC_ONLY("Mic Only", false, true)
+    CAMERA_MIC("Cam+Mic", true, true, false),
+    CAMERA_ONLY("Cam", true, false, false),
+    MIC_ONLY("Mic", false, true, false),
+    SCREEN_SHARE("Screen", false, false, true);
+
+    val videoEnabled: Boolean
+        get() = cameraEnabled || screenEnabled
 }
 
 data class CyberStreamStats(

@@ -54,7 +54,7 @@ function cacheDomElements() {
         'sliderGain', 'valGain', 'sliderSpeakerVol', 'valSpeakerVol',
         'txtAudioOutputDevice', 'btnAutoAudio', 'btnLoudspeaker', 'btnEarpiece',
         'btnStartDriver', 'lblDriverBtn', 'btnStartAudioRelay', 'lblAudioRelayBtn',
-        'btnModeCamMic', 'btnModeCamOnly', 'btnModeMicOnly'
+        'btnModeCamMic', 'btnModeCamOnly', 'btnModeMicOnly', 'btnModeScreen'
     ];
     for (const id of ids) {
         domCache[id] = document.getElementById(id);
@@ -65,19 +65,24 @@ function updateStreamModeUI(modeStr) {
     const mode = (modeStr || 'CAMERA_MIC').toUpperCase();
     currentStreamMode = mode;
     isCameraEnabled = mode !== 'MIC_ONLY';
-    isMicEnabled = mode !== 'CAMERA_ONLY';
+    isMicEnabled = mode === 'CAMERA_MIC' || mode === 'MIC_ONLY';
 
     const map = [
         [domCache.btnModeCamMic, mode === 'CAMERA_MIC'],
         [domCache.btnModeCamOnly, mode === 'CAMERA_ONLY'],
-        [domCache.btnModeMicOnly, mode === 'MIC_ONLY']
+        [domCache.btnModeMicOnly, mode === 'MIC_ONLY'],
+        [domCache.btnModeScreen, mode === 'SCREEN_SHARE']
     ];
     for (const [el, active] of map) {
         if (!el) continue;
         el.classList.toggle('hud-btn-primary', active);
     }
-    if (domCache.hudResolution && !isCameraEnabled) {
-        setTextIfChanged(domCache.hudResolution, 'Mic-Only · 48kHz Audio');
+    if (domCache.hudResolution) {
+        if (mode === 'SCREEN_SHARE') {
+            setTextIfChanged(domCache.hudResolution, 'Phone Screen · Live Mirror');
+        } else if (!isCameraEnabled) {
+            setTextIfChanged(domCache.hudResolution, 'Mic-Only · 48kHz Audio');
+        }
     }
 }
 
@@ -971,6 +976,12 @@ function initHardwareControls() {
     domCache.btnModeMicOnly?.addEventListener('click', () => {
         updateStreamModeUI('MIC_ONLY');
         sendControl('mode', 'MIC_ONLY');
+    });
+    domCache.btnModeScreen?.addEventListener('click', () => {
+        sendControl('mode', 'SCREEN_SHARE');
+        if (domCache.hudResolution) {
+            setTextIfChanged(domCache.hudResolution, 'Approve Screen Share on Phone...');
+        }
     });
 
     domCache.btnStartAudioRelay?.addEventListener('click', () => {

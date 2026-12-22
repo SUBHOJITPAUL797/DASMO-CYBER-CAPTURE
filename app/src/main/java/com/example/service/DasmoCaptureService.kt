@@ -1,5 +1,7 @@
 package com.example.service
 
+import android.Manifest
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,12 +9,18 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 
@@ -43,20 +51,82 @@ class DasmoCaptureService : Service() {
             return START_NOT_STICKY
         }
 
-        val notification = buildNotification("Transmitting 100% On-Air Wi-Fi Stream")
+        if (action == ACTION_START_SCREEN_SHARE) {
+            val resultCode = intent.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED)
+            val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(EXTRA_PROJECTION_DATA, Intent::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(EXTRA_PROJECTION_DATA)
+            }
+
+            if (resultCode != Activity.RESULT_OK || data == null) {
+                Log.w("DasmoCaptureService", "Screen share start ignored: missing MediaProjection consent")
+                onScreenShareFailed?.invoke("Screen share permission missing")
+                return START_NOT_STICKY
+            }
+
+            val notification = buildNotification("Sharing Phone Screen to Desktop")
+            promoteForeground(notification, includeMediaProjection = true, includeCamera = false, includeMic = false)
+
+            try {
+                val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                val projection = mgr.getMediaProjection(resultCode, data)
+                if (projection != null) {
+                    onMediaProjectionReady?.invoke(projection)
+                } else {
+                    onScreenShareFailed?.invoke("Unable to acquire MediaProjection")
+                }
+            } catch (e: Exception) {
+                Log.e("DasmoCaptureService", "Failed to start MediaProjection inside foreground service", e)
+                onScreenShareFailed?.invoke("Screen share failed: ${e.message ?: "error"}")
+            }
+            return START_NOT_STICKY
+        }
+
+        val includeCamera = intent?.getBooleanExtra(EXTRA_INCLUDE_CAMERA, true) ?: true
+        val includeMic = intent?.getBooleanExtra(EXTRA_INCLUDE_MIC, true) ?: true
+        val statusText = when {
+            includeCamera && includeMic -> "Transmitting 100% On-Air Wi-Fi Stream"
+            includeCamera -> "Streaming Camera over Wi-Fi"
+            else -> "Streaming 48kHz Mic over Wi-Fi"
+        }
+        val notification = buildNotification(statusText)
+        promoteForeground(
+            notification,
+            includeMediaProjection = false,
+            includeCamera = includeCamera,
+            includeMic = includeMic
+        )
+
+        return START_NOT_STICKY
+    }
+
+    private fun promoteForeground(
+        notification: Notification,
+        includeMediaProjection: Boolean,
+        includeCamera: Boolean,
+        includeMic: Boolean
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            var serviceType = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            var serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            if (includeMediaProjection) {
+                serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                serviceType = serviceType or 
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or 
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                val hasCamPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                val hasMicPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                if (includeCamera && hasCamPerm) {
+                    serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                }
+                if (includeMic && hasMicPerm) {
+                    serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                }
             }
             startForeground(NOTIFICATION_ID, notification, serviceType)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-
-        return START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -164,7 +234,16 @@ class DasmoCaptureService : Service() {
         const val CHANNEL_ID = "dasmo_capture_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_STOP_SERVICE = "com.example.action.STOP_CAPTURE"
+        const val ACTION_START_SCREEN_SHARE = "com.example.action.START_SCREEN_SHARE"
+        const val EXTRA_PROJECTION_RESULT_CODE = "extra_projection_result_code"
+        const val EXTRA_PROJECTION_DATA = "extra_projection_data"
+        const val EXTRA_INCLUDE_CAMERA = "extra_include_camera"
+        const val EXTRA_INCLUDE_MIC = "extra_include_mic"
         @Volatile
         var onStopRequested: (() -> Unit)? = null
+        @Volatile
+        var onMediaProjectionReady: ((MediaProjection) -> Unit)? = null
+        @Volatile
+        var onScreenShareFailed: ((String) -> Unit)? = null
     }
 }

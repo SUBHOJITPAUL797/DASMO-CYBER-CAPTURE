@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode
+import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
@@ -219,7 +220,7 @@ fun CyberControlDock(
                 )
             }
 
-            // Stream Mode Segmented Switcher (Cam+Mic | Cam Only | Mic Only)
+            // Stream Mode Segmented Switcher (Cam+Mic | Cam | Mic | Screen)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -236,12 +237,13 @@ fun CyberControlDock(
                         StreamMode.CAMERA_MIC -> UberBlue
                         StreamMode.CAMERA_ONLY -> SwiggyOrange
                         StreamMode.MIC_ONLY -> UberEmerald
+                        StreamMode.SCREEN_SHARE -> Color(0xFF9C6BFF)
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(if (mode == StreamMode.CAMERA_MIC) 1.25f else 1f)
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (selected) activeTint.copy(alpha = 0.22f) else Color.Transparent)
                             .border(
@@ -258,6 +260,7 @@ fun CyberControlDock(
                                 StreamMode.CAMERA_MIC -> Icons.Filled.GraphicEq
                                 StreamMode.CAMERA_ONLY -> Icons.Filled.Videocam
                                 StreamMode.MIC_ONLY -> Icons.Filled.Mic
+                                StreamMode.SCREEN_SHARE -> Icons.Filled.ScreenShare
                             },
                             contentDescription = mode.label,
                             tint = if (selected) activeTint else SuperTextSecondary,
@@ -290,14 +293,21 @@ fun CyberControlDock(
                     .testTag("btn_master_start_stop")
             ) {
                 val masterLabel = when {
+                    isStreaming && config.streamMode == StreamMode.SCREEN_SHARE -> "Stop Screen Share"
                     isStreaming && config.streamMode == StreamMode.MIC_ONLY -> "Stop Mic Stream"
                     isStreaming && config.streamMode == StreamMode.CAMERA_ONLY -> "Stop Camera Stream"
                     isStreaming -> "Stop Camera + Mic Stream"
+                    config.streamMode == StreamMode.SCREEN_SHARE -> "Start Screen Share"
                     config.streamMode == StreamMode.MIC_ONLY -> "Start Mic Stream"
                     else -> "Start Camera Stream"
                 }
                 Icon(
-                    imageVector = if (isStreaming) Icons.Filled.Stop else if (config.streamMode == StreamMode.MIC_ONLY) Icons.Filled.Mic else Icons.Filled.Videocam,
+                    imageVector = when {
+                        isStreaming -> Icons.Filled.Stop
+                        config.streamMode == StreamMode.SCREEN_SHARE -> Icons.Filled.ScreenShare
+                        config.streamMode == StreamMode.MIC_ONLY -> Icons.Filled.Mic
+                        else -> Icons.Filled.Videocam
+                    },
                     contentDescription = if (isStreaming) "Stop Stream" else "Start Stream",
                     tint = Color.White,
                     modifier = Modifier.size(20.dp)

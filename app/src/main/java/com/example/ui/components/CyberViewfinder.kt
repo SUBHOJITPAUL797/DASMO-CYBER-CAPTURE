@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.content.Intent
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -21,6 +22,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.ScreenShare
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,6 +47,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -98,7 +104,7 @@ fun CyberViewfinder(
                 }
             }
     ) {
-        // Real Hardware CameraX Feed (only rendered when Camera is enabled; unbounds cleanly in Mic-Only mode)
+        // Real Hardware CameraX Feed (only rendered when Camera is enabled; unbounds cleanly in Screen-Share & Mic-Only modes)
         if (config.streamMode.cameraEnabled) {
             AndroidView(
                 factory = {
@@ -110,6 +116,94 @@ fun CyberViewfinder(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+        } else if (config.streamMode.screenEnabled) {
+            val screenAccent = Color(0xFF9C6BFF)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(SuperCanvas)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(if (stats.isStreaming) screenAccent.copy(alpha = 0.2f) else UberBlue.copy(alpha = 0.14f))
+                            .border(
+                                1.dp,
+                                if (stats.isStreaming) screenAccent.copy(alpha = 0.55f) else UberBlue.copy(alpha = 0.4f),
+                                CircleShape
+                            )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ScreenShare,
+                            contentDescription = "Phone Screen Mirror",
+                            tint = if (stats.isStreaming) screenAccent else UberBlue,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+                    Text(
+                        text = if (stats.isStreaming) "Phone Screen Mirror Active" else "Phone Screen Mirror Ready",
+                        color = SuperTextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (stats.isStreaming) {
+                            "Open Gallery, Photos, or any app — whatever is on your screen streams to your PC as the camera."
+                        } else {
+                            "Tap Start Screen Share below, allow capture, then open Gallery to show any photo to your PC."
+                        },
+                        color = SuperTextSecondary,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Button(
+                        onClick = {
+                            try {
+                                val galleryIntent = Intent(Intent.ACTION_MAIN).apply {
+                                    addCategory(Intent.CATEGORY_APP_GALLERY)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(galleryIntent)
+                            } catch (_: Exception) {
+                                try {
+                                    val fallback = Intent(Intent.ACTION_VIEW).apply {
+                                        type = "image/*"
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(fallback)
+                                } catch (_: Exception) {}
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = screenAccent,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.testTag("btn_open_gallery_mirror")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PhotoLibrary,
+                            contentDescription = "Open Gallery",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Open Gallery / Photos",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         } else {
             Box(
                 contentAlignment = Alignment.Center,
@@ -169,8 +263,8 @@ fun CyberViewfinder(
             }
         }
 
-        // Minimal Photography Grid & Optional Tactical HUD Overlay
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        // Minimal Photography Grid & Optional Tactical HUD Overlay (camera feed only)
+        if (config.streamMode.cameraEnabled) Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
 
@@ -236,7 +330,11 @@ fun CyberViewfinder(
                         .background(if (stats.isStreaming) UberEmerald else UberBlue)
                 )
                 Text(
-                    text = if (config.streamMode.cameraEnabled) config.resolution.label else "48kHz Audio",
+                    text = when {
+                        config.streamMode.screenEnabled -> "Phone Screen · ${config.resolution.label}"
+                        config.streamMode.cameraEnabled -> config.resolution.label
+                        else -> "48kHz Audio"
+                    },
                     color = SuperTextPrimary,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Default,
@@ -254,7 +352,7 @@ fun CyberViewfinder(
             }
         }
 
-        // Frosted Top-Right Camera Facing & Torch Pill
+        // Frosted Top-Right Source Pill
         Surface(
             shape = RoundedCornerShape(100.dp),
             color = Color(0xBD121218),
@@ -264,9 +362,13 @@ fun CyberViewfinder(
                 .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(100.dp))
         ) {
             Text(
-                text = buildString {
-                    append(if (config.cameraFacing == CameraFacing.FRONT) "Front Cam" else "Rear Cam")
-                    if (config.isMirrored) append(" · Mirror")
+                text = when {
+                    config.streamMode.screenEnabled -> "Screen Mirror"
+                    !config.streamMode.cameraEnabled -> "Audio Only"
+                    else -> buildString {
+                        append(if (config.cameraFacing == CameraFacing.FRONT) "Front Cam" else "Rear Cam")
+                        if (config.isMirrored) append(" · Mirror")
+                    }
                 },
                 color = SuperTextSecondary,
                 fontSize = 11.sp,
@@ -292,6 +394,10 @@ fun CyberViewfinder(
                 else -> SuperTextSecondary
             }
             val statusLabel = when {
+                config.streamMode.screenEnabled && config.isVideoPaused -> "Screen Paused · Frozen"
+                config.streamMode.screenEnabled && stats.isStreaming && stats.connectedClients > 0 -> "Live · Screen Mirroring to PC"
+                config.streamMode.screenEnabled && stats.isStreaming -> "Live · Searching PC (Screen)..."
+                config.streamMode.screenEnabled -> "Screen Share · Tap Start"
                 !config.streamMode.cameraEnabled && stats.isStreaming && stats.connectedClients > 0 -> "Live · Mic Streaming to PC"
                 !config.streamMode.cameraEnabled && stats.isStreaming -> "Live · Searching PC (Mic)..."
                 !config.streamMode.cameraEnabled -> "Mic Only · Tap Start Stream"

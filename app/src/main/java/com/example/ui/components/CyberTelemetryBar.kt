@@ -145,7 +145,11 @@ fun CyberTelemetryBar(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${stats.resolutionLabel} · ${if (config.isMicMuted) "Mic Muted" else "Mic Active"}",
+                            text = when {
+                                config.streamMode.screenEnabled -> "Phone Screen · ${stats.resolutionLabel}"
+                                config.streamMode.micEnabled -> "${stats.resolutionLabel} · ${if (config.isMicMuted) "Mic Muted" else "Mic Active"}"
+                                else -> "${stats.resolutionLabel} · Mic Off"
+                            },
                             color = SuperTextSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
@@ -172,7 +176,11 @@ fun CyberTelemetryBar(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                         ) {
                             Text(
-                                text = if (!config.streamMode.cameraEnabled) "MIC ONLY" else "${stats.fps.toInt()} FPS",
+                                text = when {
+                                    config.streamMode.screenEnabled -> "SCREEN ${stats.fps.toInt()}"
+                                    !config.streamMode.videoEnabled -> "MIC ONLY"
+                                    else -> "${stats.fps.toInt()} FPS"
+                                },
                                 color = if (isLive) UberEmerald else SuperTextPrimary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
