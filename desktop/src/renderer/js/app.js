@@ -31,6 +31,8 @@ window.addEventListener('unhandledrejection', (event) => {
 });
 
 let currentCamBgMode = 'raw';
+let currentFitMode = 'auto';
+let studioCropMode = 'auto';
 let studioSelectedBgColor = '#ffffff';
 let isVirtualCamFrozen = false;
 let studioTransparentFg = null;
@@ -54,10 +56,35 @@ function cacheDomElements() {
         'sliderGain', 'valGain', 'sliderSpeakerVol', 'valSpeakerVol',
         'txtAudioOutputDevice', 'btnAutoAudio', 'btnLoudspeaker', 'btnEarpiece',
         'btnStartDriver', 'lblDriverBtn', 'btnStartAudioRelay', 'lblAudioRelayBtn',
-        'btnModeCamMic', 'btnModeCamOnly', 'btnModeMicOnly', 'btnModeScreen'
+        'btnModeCamMic', 'btnModeCamOnly', 'btnModeMicOnly', 'btnModeScreen',
+        'btnFitAuto', 'btnFitSquare', 'btnFitPassport', 'btnFitWide', 'btnFitFull'
     ];
     for (const id of ids) {
         domCache[id] = document.getElementById(id);
+    }
+}
+
+function updatePortalFitUI(modeStr) {
+    const valid = ['auto', 'square', 'passport', 'wide', 'fit'];
+    const mode = valid.includes(String(modeStr || '').toLowerCase()) ? String(modeStr).toLowerCase() : 'auto';
+    currentFitMode = mode;
+    const map = [
+        [domCache.btnFitAuto, mode === 'auto'],
+        [domCache.btnFitSquare, mode === 'square'],
+        [domCache.btnFitPassport, mode === 'passport'],
+        [domCache.btnFitWide, mode === 'wide'],
+        [domCache.btnFitFull, mode === 'fit']
+    ];
+    for (const [el, active] of map) {
+        if (el) el.classList.toggle('hud-btn-primary', active);
+    }
+}
+
+function setPortalFitMode(modeStr) {
+    updatePortalFitUI(modeStr);
+    window.dasmoAPI?.setVirtualCamFit?.(currentFitMode);
+    if (studioCropMode === 'auto' && currentFitMode === 'square') {
+        renderStudioCanvas();
     }
 }
 
@@ -159,19 +186,57 @@ function renderStudioCanvas() {
     const ctx = resultCanvas.getContext('2d');
     if (!ctx) return;
 
-    const w = studioTransparentFg.naturalWidth || studioTransparentFg.width;
-    const h = studioTransparentFg.naturalHeight || studioTransparentFg.height;
-    resultCanvas.width = w;
-    resultCanvas.height = h;
+    const srcW = studioTransparentFg.naturalWidth || studioTransparentFg.width;
+    const srcH = studioTransparentFg.naturalHeight || studioTransparentFg.height;
 
-    ctx.clearRect(0, 0, w, h);
+    const effectiveCrop = studioCropMode === 'auto'
+        ? (srcH > srcW * 1.12 ? 'square' : 'original')
+        : studioCropMode;
+
+    let sx = 0;
+    let sy = 0;
+    let sw = srcW;
+    let sh = srcH;
+    let outW = srcW;
+    let outH = srcH;
+
+    if (effectiveCrop === 'square') {
+        const side = Math.min(srcW, srcH);
+        sx = Math.round((srcW - side) / 2);
+        // Bias toward upper-center so portrait head & shoulders stay comfortably inside the square
+        sy = srcH > srcW ? Math.round((srcH - side) * 0.28) : Math.round((srcH - side) / 2);
+        sw = side;
+        sh = side;
+        outW = Math.min(1080, side);
+        outH = outW;
+    } else if (effectiveCrop === 'passport') {
+        const targetAspect = 3 / 4;
+        const srcAspect = srcW / srcH;
+        if (srcAspect > targetAspect) {
+            sw = Math.round(srcH * targetAspect);
+            sh = srcH;
+            sx = Math.round((srcW - sw) / 2);
+            sy = 0;
+        } else {
+            sw = srcW;
+            sh = Math.round(srcW / targetAspect);
+            sx = 0;
+            sy = Math.round((srcH - sh) * 0.25);
+        }
+        outW = 720;
+        outH = 960;
+    }
+
+    resultCanvas.width = outW;
+    resultCanvas.height = outH;
+    ctx.clearRect(0, 0, outW, outH);
 
     if (studioSelectedBgColor !== 'transparent') {
         ctx.fillStyle = studioSelectedBgColor;
-        ctx.fillRect(0, 0, w, h);
+        ctx.fillRect(0, 0, outW, outH);
     }
 
-    ctx.drawImage(studioTransparentFg, 0, 0);
+    ctx.drawImage(studioTransparentFg, sx, sy, sw, sh, 0, 0, outW, outH);
 }
 
 function syncVirtualCamFreeze() {
@@ -229,6 +294,7 @@ function initStudioCapture() {
     const loadingOverlay = document.getElementById('studioLoadingOverlay');
     const resultCanvas = document.getElementById('studioResultCanvas');
     const modelSelect = document.getElementById('selectStudioModel');
+    const cropSelect = document.getElementById('selectStudioCrop');
     const statusEl = document.getElementById('studioModalStatus');
 
     const colorPills = document.querySelectorAll('.studio-color-pill');
@@ -344,6 +410,14 @@ function initStudioCapture() {
     modelSelect?.addEventListener('change', () => {
         if (modal && modal.style.display !== 'none' && studioTransparentFg) {
             triggerCapture();
+        }
+    });
+
+    cropSelect?.addEventListener('change', () => {
+        studioCropMode = cropSelect.value || 'auto';
+        if (studioTransparentFg) {
+            renderStudioCanvas();
+            syncVirtualCamFreeze();
         }
     });
 
@@ -983,6 +1057,12 @@ function initHardwareControls() {
             setTextIfChanged(domCache.hudResolution, 'Approve Screen Share on Phone...');
         }
     });
+
+    domCache.btnFitAuto?.addEventListener('click', () => setPortalFitMode('auto'));
+    domCache.btnFitSquare?.addEventListener('click', () => setPortalFitMode('square'));
+    domCache.btnFitPassport?.addEventListener('click', () => setPortalFitMode('passport'));
+    domCache.btnFitWide?.addEventListener('click', () => setPortalFitMode('wide'));
+    domCache.btnFitFull?.addEventListener('click', () => setPortalFitMode('fit'));
 
     domCache.btnStartAudioRelay?.addEventListener('click', () => {
         if (!activeDevice) {

@@ -98,6 +98,9 @@ except Exception:
     pass
 
 INIT_MODE = "color" if RAW_BG_MODE in ["color", "white", "blue", "red"] else "raw"
+VALID_FIT_MODES = ("auto", "square", "passport", "wide", "fit")
+RAW_FIT_MODE = sys.argv[5].strip().lower() if len(sys.argv) > 5 else "auto"
+INIT_FIT_MODE = RAW_FIT_MODE if RAW_FIT_MODE in VALID_FIT_MODES else "auto"
 
 WS_URL   = f"ws://{PHONE_IP}:{PORT}/ws/video"
 HTTP_URL = f"http://{PHONE_IP}:{PORT}/video_feed"
@@ -139,8 +142,114 @@ def extract_latest_jpeg_from_buffer(buf: bytes):
         search_pos = end + 2
 
 
+def trim_solid_bars(frame: np.ndarray) -> np.ndarray:
+    """Conservatively trims dark Gallery/screen letterbox bars from edges without cutting bright walls or hair."""
+    if frame is None or frame.ndim != 3:
+        return frame
+    h, w = frame.shape[:2]
+    if h < 120 or w < 120:
+        return frame
+
+    # Fast downsample luminance check for <0.1ms runtime
+    scale = min(1.0, 240.0 / float(max(h, w)))
+    if scale < 1.0:
+        small = cv2.resize(frame, (max(16, int(w * scale)), max(16, int(h * scale))), interpolation=cv2.INTER_NEAREST)
+    else:
+        small = frame
+    gray = small.mean(axis=2)
+    sh, sw = gray.shape
+
+    def is_dark_bar(strip):
+        return float(np.percentile(strip, 95)) < 26.0 and float(np.std(strip)) < 14.0
+
+    max_y = int(sh * 0.35)
+    max_x = int(sw * 0.35)
+
+    top = 0
+    while top < max_y and is_dark_bar(gray[top, :]):
+        top += 1
+    bot = sh
+    while (sh - bot) < max_y and bot > top + int(sh * 0.40) and is_dark_bar(gray[bot - 1, :]):
+        bot -= 1
+
+    left = 0
+    while left < max_x and is_dark_bar(gray[top:bot, left]):
+        left += 1
+    right = sw
+    while (sw - right) < max_x and right > left + int(sw * 0.40) and is_dark_bar(gray[top:bot, right - 1]):
+        right -= 1
+
+    if top == 0 and bot == sh and left == 0 and right == sw:
+        return frame
+    if (bot - top) < int(sh * 0.40) or (right - left) < int(sw * 0.40):
+        return frame
+
+    y0 = int(round(top / float(sh) * h))
+    y1 = int(round(bot / float(sh) * h))
+    x0 = int(round(left / float(sw) * w))
+    x1 = int(round(right / float(sw) * w))
+    if (y1 - y0) < int(h * 0.40) or (x1 - x0) < int(w * 0.40):
+        return frame
+    return frame[y0:y1, x0:x1]
+
+
+def resolve_target_dimensions(src_w: int, src_h: int, fit_mode: str = "auto"):
+    """Selects optimal virtual camera dimensions for portal compatibility (Auto -> Square 1:1 on portrait)."""
+    mode = (fit_mode or "auto").strip().lower()
+    if mode == "square":
+        return 720, 720
+    if mode == "passport":
+        return 720, 960
+    if mode == "wide":
+        return 1280, 720
+    if mode == "fit":
+        safe_w = max(2, int(src_w))
+        safe_h = max(2, int(src_h))
+        long_edge = max(safe_w, safe_h)
+        if long_edge > 1280:
+            s = 1280.0 / float(long_edge)
+            safe_w = int(round(safe_w * s))
+            safe_h = int(round(safe_h * s))
+        return max(2, safe_w & ~1), max(2, safe_h & ~1)
+
+    # Auto mode: portrait phone screen / portrait camera -> 720x720 Square (zero black pillarbox bars on Govt/ABHA portals)
+    if src_h > src_w * 1.12:
+        return 720, 720
+    safe_w = max(2, int(src_w))
+    safe_h = max(2, int(src_h))
+    if safe_w > 1280:
+        s = 1280.0 / float(safe_w)
+        safe_w = int(round(safe_w * s))
+        safe_h = int(round(safe_h * s))
+    return max(2, safe_w & ~1), max(2, safe_h & ~1)
+
+
+def compute_person_crop_center(prob_cropped: np.ndarray):
+    """Returns normalized (cx, cy) head-and-shoulders crop anchor from a segmentation probability map, or None."""
+    if prob_cropped is None or prob_cropped.size == 0:
+        return None
+    nh, nw = prob_cropped.shape[:2]
+    mask = prob_cropped > 0.55
+    area_ratio = float(mask.mean())
+    if area_ratio < 0.04 or area_ratio > 0.92:
+        return None
+    ys, xs = np.where(mask)
+    if len(xs) < 20:
+        return None
+    x_min = float(np.percentile(xs, 3))
+    x_max = float(np.percentile(xs, 97))
+    y_top = float(np.percentile(ys, 2))
+    y_bot = float(np.percentile(ys, 98))
+    cx = (0.5 * (x_min + x_max)) / float(max(1, nw))
+    # Bias toward upper torso / face (~36% down the person box) so forehead & hair stay comfortably framed
+    cy = (y_top + 0.36 * (y_bot - y_top)) / float(max(1, nh))
+    cx = max(0.15, min(0.85, cx))
+    cy = max(0.20, min(0.65, cy))
+    return (cx, cy)
+
+
 def fit_frame_preserve_aspect(frame: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
-    """Resizes frame to (target_w, target_h), letterboxing/pillarboxing when aspect ratio differs (e.g. portrait phone screen)."""
+    """Resizes frame to (target_w, target_h), letterboxing/pillarboxing when aspect ratio differs."""
     fh, fw = frame.shape[:2]
     if fw == target_w and fh == target_h:
         return frame
@@ -163,6 +272,49 @@ def fit_frame_preserve_aspect(frame: np.ndarray, target_w: int, target_h: int) -
     off_y = (target_h - new_h) // 2
     canvas[off_y:off_y + new_h, off_x:off_x + new_w] = resized
     return canvas
+
+
+def smart_fit_frame(
+    frame: np.ndarray,
+    target_w: int,
+    target_h: int,
+    fit_mode: str = "auto",
+    subject_center=(0.5, 0.42),
+    trim_bars: bool = True
+) -> np.ndarray:
+    """Produces a clean full-bleed (zero black bars) crop centered on subject, or uncropped letterbox in 'fit' mode."""
+    if frame is None or frame.ndim != 3:
+        return frame
+    mode = (fit_mode or "auto").strip().lower()
+    if mode == "fit":
+        return fit_frame_preserve_aspect(frame, target_w, target_h)
+
+    clean = trim_solid_bars(frame) if trim_bars else frame
+    ch, cw = clean.shape[:2]
+    if cw == target_w and ch == target_h:
+        return clean
+    if cw <= 0 or ch <= 0 or target_w <= 0 or target_h <= 0:
+        return clean
+
+    src_aspect = cw / float(ch)
+    dst_aspect = target_w / float(target_h)
+    if abs(src_aspect - dst_aspect) / dst_aspect <= 0.06:
+        interp = cv2.INTER_AREA if cw > target_w else cv2.INTER_LINEAR
+        return cv2.resize(clean, (target_w, target_h), interpolation=interp)
+
+    # Full-bleed cover crop (zero black bars, zero stretching) anchored at subject_center
+    scale = max(target_w / float(cw), target_h / float(ch))
+    crop_w = min(cw, max(2, int(round(target_w / scale))))
+    crop_h = min(ch, max(2, int(round(target_h / scale))))
+    cx, cy = subject_center if subject_center is not None else (0.5, 0.42)
+    x0 = int(round(float(cx) * cw - crop_w / 2.0))
+    y0 = int(round(float(cy) * ch - crop_h / 2.0))
+    x0 = max(0, min(cw - crop_w, x0))
+    y0 = max(0, min(ch - crop_h, y0))
+
+    cropped = clean[y0:y0 + crop_h, x0:x0 + crop_w]
+    interp = cv2.INTER_AREA if crop_w > target_w or crop_h > target_h else cv2.INTER_LINEAR
+    return cv2.resize(cropped, (target_w, target_h), interpolation=interp)
 
 
 class AIBgSegmenter:
@@ -197,6 +349,8 @@ class AIBgSegmenter:
         self.latest_alpha = None
         self.latest_inv_alpha = None
         self.latest_mask_dims = (0, 0)
+        self.needs_tracking = False
+        self.subject_center = (0.5, 0.42)
         self.running = True
 
         if self.net is not None:
@@ -216,14 +370,23 @@ class AIBgSegmenter:
         with self.lock:
             self.latest_raw_frame = frame
 
+    def set_tracking_needed(self, needed: bool):
+        with self.lock:
+            self.needs_tracking = bool(needed)
+
+    def get_subject_center(self):
+        with self.lock:
+            return self.subject_center
+
     def _inference_loop(self):
         while self.running:
             with self.lock:
                 mode = self.bg_mode
+                needs_tracking = self.needs_tracking
                 frame = self.latest_raw_frame
 
-            if mode != "color" or frame is None or self.net is None:
-                time.sleep(0.05)
+            if (mode != "color" and not needs_tracking) or frame is None or self.net is None:
+                time.sleep(0.08)
                 continue
 
             try:
@@ -248,6 +411,20 @@ class AIBgSegmenter:
 
                 # Unpad back to original aspect ratio
                 prob_cropped = prob_small[dy:dy+nh, dx:dx+nw]
+
+                # Update smoothed head-and-shoulders crop anchor for smart portal framing
+                detected_center = compute_person_crop_center(prob_cropped)
+                with self.lock:
+                    prev_cx, prev_cy = self.subject_center
+                    if detected_center is not None:
+                        ncx, ncy = detected_center
+                        self.subject_center = (0.30 * ncx + 0.70 * prev_cx, 0.30 * ncy + 0.70 * prev_cy)
+                    else:
+                        self.subject_center = (0.15 * 0.5 + 0.85 * prev_cx, 0.15 * 0.48 + 0.85 * prev_cy)
+
+                if mode != "color":
+                    time.sleep(0.32)
+                    continue
 
                 # Sub-pixel continuous probability upscaling with bicubic interpolation
                 prob_full = cv2.resize(prob_cropped, (w, h), interpolation=cv2.INTER_CUBIC)
@@ -308,9 +485,11 @@ class AIBgSegmenter:
 
 current_freeze_frame = None
 freeze_lock = threading.Lock()
+fit_state = {"mode": INIT_FIT_MODE, "version": 0}
+fit_lock = threading.Lock()
 
 def stdin_control_loop(segmenter):
-    """Listens for dynamic background color and freeze/unfreeze commands from desktop companion UI."""
+    """Listens for dynamic background color, framing fit mode, and freeze/unfreeze commands from desktop companion UI."""
     global current_freeze_frame
     while True:
         try:
@@ -329,6 +508,14 @@ def stdin_control_loop(segmenter):
                     g = int(parts[3])
                     b = int(parts[4])
                     segmenter.set_mode("color", (r, g, b))
+            elif parts[0] == "FIT_MODE" and len(parts) >= 2:
+                new_mode = parts[1].strip().lower()
+                if new_mode in VALID_FIT_MODES:
+                    with fit_lock:
+                        if fit_state["mode"] != new_mode:
+                            fit_state["mode"] = new_mode
+                            fit_state["version"] += 1
+                    print(f"[VirtualCam] Portal Fit mode set to: {new_mode}", flush=True)
             elif parts[0] == "FREEZE_FILE" and len(parts) >= 2:
                 img_path = line[len("FREEZE_FILE "):].strip()
                 if os.path.exists(img_path):
@@ -546,6 +733,7 @@ def run_virtual_camera():
     print(f"  Target Clock: {TARGET_FPS} FPS (1ms MMTimer Ultra-Low Latency)", flush=True)
     print(f"  SIMD Engine:  {'simplejpeg (libjpeg-turbo direct RGB)' if HAS_SIMPLEJPEG else 'OpenCV fallback'}", flush=True)
     print(f"  AI Background: {'ACTIVE (' + str(INIT_COLOR) + ')' if INIT_MODE == 'color' else 'RAW (Ready)'}", flush=True)
+    print(f"  Portal Fit:    {INIT_FIT_MODE.upper()} (Auto-fill, zero black bars)", flush=True)
     print("==========================================================", flush=True)
 
     ai_segmenter = AIBgSegmenter(initial_mode=INIT_MODE, initial_color=INIT_COLOR)
@@ -577,35 +765,85 @@ def run_virtual_camera():
         sys.exit(1)
 
     h, w = initial_frame.shape[:2]
-    print(f"[+] Stream: {w}x{h}")
-    print("[+] Launching Windows Virtual Camera (DASMO CAMERA)...")
+    with fit_lock:
+        cur_fit_mode = fit_state["mode"]
+        last_fit_version = fit_state["version"]
+    out_w, out_h = resolve_target_dimensions(w, h, cur_fit_mode)
+    print(f"[+] Stream: {w}x{h} -> Virtual Cam Output: {out_w}x{out_h} (fit={cur_fit_mode})", flush=True)
+    print("[+] Launching Windows Virtual Camera (DASMO CAMERA)...", flush=True)
 
-    def stream_loop(cam_instance):
-        print(f"\n[SUCCESS] Virtual Camera ACTIVE: '{cam_instance.device}' @ {TARGET_FPS} FPS", flush=True)
-        print("[*] WhatsApp / Zoom / Teams / OBS -> Settings -> Camera", flush=True)
-        print(f"[*]   Select: '{cam_instance.device}'", flush=True)
-        print(f"[*] Pure 60 FPS zero-lag video active!\n", flush=True)
+    def stream_loop(cam_instance, active_fit_version):
         target_w = cam_instance.width
         target_h = cam_instance.height
+        print(f"\n[SUCCESS] Virtual Camera ACTIVE: '{cam_instance.device}' {target_w}x{target_h} @ {TARGET_FPS} FPS", flush=True)
+        print("[*] WhatsApp / Zoom / Teams / OBS -> Settings -> Camera", flush=True)
+        print(f"[*]   Select: '{cam_instance.device}'", flush=True)
+        print(f"[*] Smart Portal Framing active (zero black bars)!\n", flush=True)
         last_valid_frame = None
+        pending_dims = None
+        pending_since = 0.0
         while True:
+            with fit_lock:
+                fit_mode_now = fit_state["mode"]
+                fit_ver_now = fit_state["version"]
+
             with freeze_lock:
                 frozen = current_freeze_frame
 
             if frozen is not None:
-                if frozen.shape[1] != target_w or frozen.shape[0] != target_h:
-                    frozen = fit_frame_preserve_aspect(frozen, target_w, target_h)
-                cam_instance.send(frozen)
+                if fit_ver_now != active_fit_version:
+                    fw, fh = frozen.shape[1], frozen.shape[0]
+                    dw, dh = resolve_target_dimensions(fw, fh, fit_mode_now)
+                    if (dw, dh) != (target_w, target_h):
+                        return (dw, dh), fit_ver_now
+                    active_fit_version = fit_ver_now
+                out_frozen = smart_fit_frame(
+                    frozen, target_w, target_h,
+                    fit_mode=fit_mode_now,
+                    subject_center=ai_segmenter.get_subject_center(),
+                    trim_bars=False
+                )
+                cam_instance.send(out_frozen)
                 cam_instance.sleep_until_next_frame()
                 continue
 
-            r, f = grabber.read()
-            if r and f is not None:
-                if f.shape[1] != target_w or f.shape[0] != target_h:
-                    f = fit_frame_preserve_aspect(f, target_w, target_h)
+            r, raw_f = grabber.read()
+            if r and raw_f is not None:
+                rw, rh = raw_f.shape[1], raw_f.shape[0]
+                dw, dh = resolve_target_dimensions(rw, rh, fit_mode_now)
+                if fit_ver_now != active_fit_version:
+                    if (dw, dh) != (target_w, target_h):
+                        print(f"[VirtualCam] Switching output resolution {target_w}x{target_h} -> {dw}x{dh} (fit={fit_mode_now})", flush=True)
+                        return (dw, dh), fit_ver_now
+                    active_fit_version = fit_ver_now
+                elif (dw, dh) != (target_w, target_h):
+                    # Hysteresis avoids reopening on brief tilt jitter when auto-adapting portrait <-> landscape
+                    now = time.monotonic()
+                    if pending_dims != (dw, dh):
+                        pending_dims = (dw, dh)
+                        pending_since = now
+                    elif (now - pending_since) >= 0.8:
+                        print(f"[VirtualCam] Auto-adapting output {target_w}x{target_h} -> {dw}x{dh} for {rw}x{rh} input", flush=True)
+                        return (dw, dh), fit_ver_now
+                else:
+                    pending_dims = None
 
-                ai_segmenter.update_raw_frame(f)
-                f = ai_segmenter.apply_background(f)
+                needs_crop = (fit_mode_now != "fit") and (abs((rw / float(max(1, rh))) - (target_w / float(max(1, target_h)))) > 0.08)
+                ai_segmenter.set_tracking_needed(needs_crop)
+                cleaned_f = trim_solid_bars(raw_f) if fit_mode_now != "fit" else raw_f
+                subj_center = ai_segmenter.get_subject_center()
+
+                f = smart_fit_frame(
+                    cleaned_f, target_w, target_h,
+                    fit_mode=fit_mode_now,
+                    subject_center=subj_center,
+                    trim_bars=False
+                )
+                if ai_segmenter.bg_mode == "color":
+                    ai_segmenter.update_raw_frame(f)
+                    f = ai_segmenter.apply_background(f)
+                else:
+                    ai_segmenter.update_raw_frame(cleaned_f)
 
                 last_valid_frame = f
                 cam_instance.send(f)
@@ -617,23 +855,43 @@ def run_virtual_camera():
             cam_instance.sleep_until_next_frame()
 
     launched = False
-    for device_name in ["DASMO CAMERA", "DASMO CYBER CAPTURE", "Unity Video Capture", None]:
-        if launched:
-            break
-        try:
-            kwargs = {'width': w, 'height': h, 'fps': TARGET_FPS, 'fmt': pyvirtualcam.PixelFormat.RGB}
-            if device_name:
-                kwargs['device'] = device_name
-            with pyvirtualcam.Camera(**kwargs) as cam:
-                launched = True
-                stream_loop(cam)
-        except KeyboardInterrupt:
-            launched = True
-            break
-        except Exception as e:
-            print(f"[*] '{device_name}' unavailable ({type(e).__name__}), trying next...", flush=True)
-            continue
+    active_device_name = None
+    cur_dims = (out_w, out_h)
+    cur_fit_ver = last_fit_version
+    candidate_devices = ["DASMO CAMERA", "DASMO CYBER CAPTURE", "Unity Video Capture", None]
 
+    try:
+        while True:
+            reopen_result = None
+            devices_to_try = [active_device_name] if active_device_name is not None else candidate_devices
+            opened_this_round = False
+            for device_name in devices_to_try:
+                try:
+                    kwargs = {'width': cur_dims[0], 'height': cur_dims[1], 'fps': TARGET_FPS, 'fmt': pyvirtualcam.PixelFormat.RGB}
+                    if device_name:
+                        kwargs['device'] = device_name
+                    with pyvirtualcam.Camera(**kwargs) as cam:
+                        launched = True
+                        opened_this_round = True
+                        active_device_name = device_name
+                        reopen_result = stream_loop(cam, cur_fit_ver)
+                    break
+                except KeyboardInterrupt:
+                    launched = True
+                    reopen_result = None
+                    opened_this_round = True
+                    break
+                except Exception as e:
+                    print(f"[*] '{device_name}' unavailable ({type(e).__name__}), trying next...", flush=True)
+                    continue
+
+            if not opened_this_round or reopen_result is None:
+                break
+            cur_dims, cur_fit_ver = reopen_result
+    except KeyboardInterrupt:
+        pass
+
+    ai_segmenter.running = False
     if not launched:
         print("\n[ERROR] No virtual camera backend found.")
         print("[*] Fix: Run 'install_dasmo_camera.bat' as Administrator, or install OBS Studio.")

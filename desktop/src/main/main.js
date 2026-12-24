@@ -1280,6 +1280,10 @@ ipcMain.handle('driver:set-cam-bg', (event, { mode, r, g, b }) => {
     return driverBridge?.setVirtualCamBg(mode, r, g, b);
 });
 
+ipcMain.handle('driver:set-cam-fit', (event, mode) => {
+    return driverBridge?.setVirtualCamFit(mode);
+});
+
 ipcMain.handle('driver:freeze-cam', (event, imageBase64OrPath) => {
     try {
         let filePath = imageBase64OrPath;

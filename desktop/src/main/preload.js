@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('dasmoAPI', {
     startVirtualCamera: (phoneIp) => ipcRenderer.invoke('driver:start-cam', phoneIp),
     stopVirtualCamera: () => ipcRenderer.invoke('driver:stop-cam'),
     setVirtualCamBg: (params) => ipcRenderer.invoke('driver:set-cam-bg', params),
+    setVirtualCamFit: (mode) => ipcRenderer.invoke('driver:set-cam-fit', mode),
     freezeVirtualCamera: (imageParam) => ipcRenderer.invoke('driver:freeze-cam', imageParam),
     unfreezeVirtualCamera: () => ipcRenderer.invoke('driver:unfreeze-cam'),
     startAudioBridge: (phoneIp) => ipcRenderer.invoke('driver:start-audio-bridge', phoneIp),

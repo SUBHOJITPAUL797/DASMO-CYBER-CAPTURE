@@ -81,6 +81,7 @@ class HardwareDriverBridge extends EventEmitter {
         this.currentAudioIp = null;
         this.status = 'idle'; // idle | launching | running | error
         this.micMissing = false;
+        this.currentFitMode = 'auto';
         this.pythonPath = resolvePythonExecutable();
     }
 
@@ -203,9 +204,10 @@ class HardwareDriverBridge extends EventEmitter {
 
         const bgModeArg = this.currentBgMode || 'raw';
         const bgColorArg = `${this.currentBgColor?.r ?? 255},${this.currentBgColor?.g ?? 255},${this.currentBgColor?.b ?? 255}`;
+        const fitModeArg = this.currentFitMode || 'auto';
 
         try {
-            const spawnedProc = spawn(this.pythonPath, [scriptPath, phoneIp, '60', bgModeArg, bgColorArg], {
+            const spawnedProc = spawn(this.pythonPath, [scriptPath, phoneIp, '60', bgModeArg, bgColorArg, fitModeArg], {
                 stdio: ['pipe', 'pipe', 'pipe'],
                 env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', PYTHONUNBUFFERED: '1' }
             });
@@ -270,6 +272,22 @@ class HardwareDriverBridge extends EventEmitter {
                 return true;
             } catch (e) {
                 console.warn('[Bridge] Error writing BG command to virtual cam:', e);
+            }
+        }
+        return false;
+    }
+
+    setVirtualCamFit(mode = 'auto') {
+        const clean = ['auto', 'square', 'passport', 'wide', 'fit'].includes(String(mode || '').toLowerCase())
+            ? String(mode).toLowerCase()
+            : 'auto';
+        this.currentFitMode = clean;
+        if (this.bridgeProcess && this.bridgeProcess.stdin && !this.bridgeProcess.stdin.destroyed) {
+            try {
+                this.bridgeProcess.stdin.write(`FIT_MODE ${clean}\n`);
+                return true;
+            } catch (e) {
+                console.warn('[Bridge] Error writing FIT_MODE command to virtual cam:', e);
             }
         }
         return false;
